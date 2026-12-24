@@ -1,0 +1,498 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export struct KvRow {
+    enabled: bool,
+    key: string,
+    value: string,
+    desc: string,
+}
+
+export struct FormRow {
+    enabled: bool,
+    key: string,
+    value: string,
+    is_file: bool,
+}
+
+
+export global Icons {
+    out property <image> plus: @image-url("icons/plus.svg");
+    out property <image> chevron-down: @image-url("icons/chevron-down.svg");
+    out property <image> chevron-right: @image-url("icons/chevron-right.svg");
+    out property <image> search: @image-url("icons/search.svg");
+    out property <image> close: @image-url("icons/close.svg");
+    out property <image> import: @image-url("icons/import.svg");
+    out property <image> export: @image-url("icons/export.svg");
+    out property <image> send: @image-url("icons/send.svg");
+    out property <image> stop: @image-url("icons/stop.svg");
+    out property <image> trash: @image-url("icons/trash.svg");
+    out property <image> folder: @image-url("icons/folder.svg");
+    out property <image> folder-open: @image-url("icons/folder-open.svg");
+    out property <image> edit: @image-url("icons/edit.svg");
+    out property <image> http: @image-url("icons/http.svg");
+    out property <image> env: @image-url("icons/env.svg");
+    out property <image> file: @image-url("icons/file.svg");
+    out property <image> more: @image-url("icons/more.svg");
+    out property <image> check: @image-url("icons/check.svg");
+}
+
+export component Icon inherits Image {
+    in property <image> icon;
+    in property <length> size: 14px;
+    in property <color> tint: Theme.text-muted;
+    width: root.size;
+    height: root.size;
+    source: root.icon;
+    colorize: root.tint;
+    image-fit: contain;
+}
+
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <length> icon-size: 14px;
+    in property <color> tint: Theme.text-muted;
+    in property <string> tip;
+    callback clicked;
+    width: 28px;
+    height: 28px;
+    border-radius: 4px;
+    background: ta.has-hover ? Theme.hover : transparent;
+    Icon {
+        icon: root.icon;
+        size: root.icon-size;
+        tint: root.tint;
+    }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component TextButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    in property <image> icon;
+    in property <length> icon-size: 13px;
+    callback clicked;
+    height: 30px;
+    width: layout.preferred-width;
+    border-radius: Theme.radius;
+    background: !root.enabled ? (root.primary ? #9fd4c4 : Theme.panel) : ta.has-hover ? (root.primary ? Theme.accent-hover : root.danger ? #fbeae9 : Theme.hover) : root.primary ? Theme.accent : root.danger ? Theme.panel : Theme.panel;
+    border-width: root.primary ? 0 : 1px;
+    border-color: ta.has-hover && root.danger ? Theme.danger : Theme.border-strong;
+    layout := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 6px;
+        alignment: center;
+        if (root.icon.width > 0): Icon {
+            icon: root.icon;
+            size: root.icon-size;
+            tint: root.primary ? white : root.danger ? Theme.danger : Theme.text-muted;
+        }
+        Text {
+            text: root.text;
+            font-size: 13px;
+            color: !root.enabled ? Theme.text-faint : root.primary ? white : root.danger ? Theme.danger : Theme.text;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component Tag inherits Rectangle {
+    in property <string> text;
+    in property <color> tint: Theme.method-color(root.text);
+    width: tag-text.preferred-width + 10px;
+    height: 18px;
+    border-radius: 4px;
+    background: root.tint;
+    tag-text := Text {
+        text: root.text;
+        font-size: 10px;
+        font-weight: 600;
+        color: white;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+}
+
+export component Field inherits Rectangle {
+    in property <string> text;
+    in property <string> placeholder;
+    in property <bool> enabled: true;
+    in property <bool> mono: false;
+    in property <bool> read-only: false;
+    in property <length> text-size: 13px;
+    callback edited(string);
+    callback accepted(string);
+    height: 30px;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : ta.has-hover ? Theme.border-strong : Theme.border;
+    background: !root.enabled ? Theme.panel-alt : Theme.input-bg;
+    clip: true;
+    input := TextInput {
+        x: 8px;
+        width: parent.width - 16px;
+        vertical-alignment: center;
+        font-size: root.text-size;
+        font-family: root.mono ? Theme.mono : Theme.font;
+        color: root.enabled ? Theme.text : Theme.text-muted;
+        single-line: true;
+        text: root.text;
+        enabled: root.enabled;
+        read-only: root.read-only;
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(self.text); }
+    }
+    if (input.text == "" && !input.has-focus): Text {
+        x: 9px;
+        vertical-alignment: center;
+        font-size: root.text-size;
+        color: Theme.text-faint;
+        text: root.placeholder;
+    }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => { input.focus(); }
+    }
+}
+
+export component TextArea inherits Rectangle {
+    in property <string> text;
+    in property <string> placeholder;
+    in property <bool> read-only: false;
+    in property <bool> mono: true;
+    in property <length> text-size: 12.5px;
+    callback edited(string);
+    background: Theme.input-bg;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: Theme.border;
+    clip: true;
+    if (root.text == ""): Text {
+        x: 10px;
+        y: 8px;
+        font-size: root.text-size;
+        color: Theme.text-faint;
+        text: root.placeholder;
+    }
+    ScrollView {
+        x: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+        ta := TextInput {
+            x: 8px;
+            y: 6px;
+            width: parent.width - 8px;
+            text: root.text;
+            read-only: root.read-only;
+            single-line: false;
+            wrap: TextWrap.word-wrap;
+            font-family: root.mono ? Theme.mono : Theme.font;
+            font-size: root.text-size;
+            color: Theme.text;
+            edited => { root.edited(self.text); }
+        }
+    }
+    TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => { ta.focus(); }
+    }
+}
+
+export component Radio inherits Rectangle {
+    in property <string> label;
+    in property <bool> checked: false;
+    callback toggled;
+    width: layout.preferred-width;
+    height: 28px;
+    layout := HorizontalLayout {
+        spacing: 6px;
+        alignment: start;
+        Rectangle {
+            width: 14px;
+            border-radius: 7px;
+            border-width: root.checked ? 4px : 1px;
+            border-color: root.checked ? Theme.accent : Theme.border-strong;
+            background: white;
+        }
+        Text {
+            text: root.label;
+            font-size: 12.5px;
+            color: Theme.text;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.toggled(); }
+    }
+}
+
+export component Check inherits Rectangle {
+    in property <bool> checked: false;
+    callback toggled;
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: root.checked ? Theme.accent : Theme.border-strong;
+    background: root.checked ? Theme.accent : white;
+    if (root.checked): Icon {
+        icon: Icons.check;
+        size: 11px;
+        tint: white;
+    }
+    TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.toggled(); }
+    }
+}
+
+export component DropMenu inherits Rectangle {
+    in property <[string]> items;
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> primary: false;
+    in property <bool> show-chevron: true;
+    in property <length> menu-width: 190px;
+    callback selected(int);
+    height: 30px;
+    width: layout.preferred-width;
+    border-radius: Theme.radius;
+    background: ta.has-hover ? (root.primary ? Theme.accent-hover : Theme.hover) : root.primary ? Theme.accent : Theme.panel;
+    border-width: root.primary ? 0 : 1px;
+    border-color: Theme.border-strong;
+    layout := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 6px;
+        alignment: center;
+        if (root.icon.width > 0): Icon {
+            icon: root.icon;
+            size: 13px;
+            tint: root.primary ? white : Theme.text-muted;
+        }
+        Text {
+            text: root.label;
+            font-size: 13px;
+            color: root.primary ? white : Theme.text;
+            vertical-alignment: center;
+        }
+        if (root.show-chevron): Icon {
+            icon: Icons.chevron-down;
+            size: 12px;
+            tint: root.primary ? white : Theme.text-muted;
+        }
+    }
+    popup := PopupWindow {
+        x: 0;
+        y: root.height + 2px;
+        width: root.menu-width;
+        height: menu-col.preferred-height + 8px;
+        Rectangle {
+            background: Theme.panel;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: 6px;
+            drop-shadow-blur: 12px;
+            drop-shadow-offset-y: 2px;
+            drop-shadow-color: #22000000;
+            menu-col := VerticalLayout {
+                padding: 4px;
+                spacing: 2px;
+                for item[i] in root.items: Rectangle {
+                    height: 30px;
+                    border-radius: 4px;
+                    background: item-ta.has-hover ? Theme.hover : transparent;
+                    Text {
+                        x: 10px;
+                        text: item;
+                        font-size: 13px;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
+                    item-ta := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { root.selected(i); popup.close(); }
+                    }
+                }
+            }
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { popup.show(); }
+    }
+}
+
+export component SectionTabs inherits Rectangle {
+    in property <[string]> labels;
+    in property <int> current: 0;
+    callback changed(int);
+    height: 34px;
+    HorizontalLayout {
+        alignment: start;
+        spacing: 0px;
+        padding-left: 4px;
+        for label[i] in root.labels: Rectangle {
+            width: tab-text.preferred-width + 28px;
+            background: transparent;
+            tab-text := Text {
+                text: label;
+                font-size: 13px;
+                vertical-alignment: center;
+                horizontal-alignment: center;
+                color: root.current == i ? Theme.accent : Theme.text;
+                font-weight: root.current == i ? 600 : 400;
+            }
+            Rectangle {
+                y: parent.height - 2px;
+                height: 2px;
+                x: 8px;
+                width: parent.width - 16px;
+                border-radius: 1px;
+                background: root.current == i ? Theme.accent : transparent;
+            }
+            TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => { root.changed(i); }
+            }
+        }
+    }
+}
+
+export component KvTable inherits Rectangle {
+    in property <[KvRow]> rows;
+    in property <bool> show-desc: false;
+    in property <string> key-title: "Key";
+    in property <string> value-title: "Value";
+    in property <string> empty-hint: "暂无数据";
+    callback set-enabled(int, bool);
+    callback set-key(int, string);
+    callback set-value(int, string);
+    callback set-desc(int, string);
+    callback remove(int);
+    callback add;
+    VerticalLayout {
+        spacing: 6px;
+        HorizontalLayout {
+            height: 24px;
+            spacing: 8px;
+            Rectangle { width: 22px; }
+            Text { text: root.key-title; font-size: 11px; color: Theme.text-muted; vertical-alignment: center; horizontal-stretch: 1; }
+            Text { text: root.value-title; font-size: 11px; color: Theme.text-muted; vertical-alignment: center; horizontal-stretch: root.show-desc ? 2 : 1.5; }
+            if (root.show-desc): Text { text: "描述"; font-size: 11px; color: Theme.text-muted; vertical-alignment: center; horizontal-stretch: 1; }
+            Rectangle { width: 28px; }
+        }
+        for row[i] in root.rows: HorizontalLayout {
+            height: 30px;
+            spacing: 8px;
+            Check {
+                checked: row.enabled;
+                toggled => { root.set-enabled(i, !row.enabled); }
+            }
+            Field {
+                text: row.key;
+                placeholder: "Key";
+                edited(t) => { root.set-key(i, t); }
+                horizontal-stretch: 1;
+            }
+            Field {
+                text: row.value;
+                placeholder: "Value";
+                edited(t) => { root.set-value(i, t); }
+                horizontal-stretch: root.show-desc ? 2 : 1.5;
+            }
+            if (root.show-desc): Field {
+                text: row.desc;
+                placeholder: "描述";
+                edited(t) => { root.set-desc(i, t); }
+                horizontal-stretch: 1;
+            }
+            IconButton {
+                icon: Icons.trash;
+                tint: Theme.text-faint;
+                clicked => { root.remove(i); }
+            }
+        }
+        if (root.rows.length == 0): Text {
+            text: root.empty-hint;
+            font-size: 12px;
+            color: Theme.text-faint;
+            horizontal-alignment: center;
+            height: 28px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component FormTable inherits Rectangle {
+    in property <[FormRow]> rows;
+    callback set-enabled(int, bool);
+    callback set-key(int, string);
+    callback set-value(int, string);
+    callback toggle-file(int);
+    callback remove(int);
+    VerticalLayout {
+        spacing: 6px;
+        HorizontalLayout {
+            height: 24px;
+            spacing: 8px;
+            Rectangle { width: 22px; }
+            Text { text: "Key"; font-size: 11px; color: Theme.text-muted; vertical-alignment: center; horizontal-stretch: 1; }
+            Text { text: "Value"; font-size: 11px; color: Theme.text-muted; vertical-alignment: center; horizontal-stretch: 1.5; }
+            Rectangle { width: 52px; }
+            Rectangle { width: 28px; }
+        }
+        for row[i] in root.rows: HorizontalLayout {
+            height: 30px;
+            spacing: 8px;
+            Check {
+                checked: row.enabled;
+                toggled => { root.set-enabled(i, !row.enabled); }
+            }
+            Field {
+                text: row.key;
+                placeholder: "Key";
+                edited(t) => { root.set-key(i, t); }
+                horizontal-stretch: 1;
+            }
+            Field {
+                text: row.value;
+                placeholder: row.is_file ? "文件路径" : "Value";
+                edited(t) => { root.set-value(i, t); }
+                horizontal-stretch: 1.5;
+            }
+            TextButton {
+                text: row.is_file ? "File" : "Text";
+                clicked => { root.toggle-file(i); }
+                width: 52px;
+                height: 28px;
+            }
+            IconButton {
+                icon: Icons.trash;
+                tint: Theme.text-faint;
+                clicked => { root.remove(i); }
+            }
+        }
+        if (root.rows.length == 0): Text {
+            text: "暂无数据";
+            font-size: 12px;
+            color: Theme.text-faint;
+            horizontal-alignment: center;
+            height: 28px;
+            vertical-alignment: center;
+        }
+    }
+}

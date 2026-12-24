@@ -1,0 +1,5 @@
+/target
+*.apireq.json.bak
+*.log
+.DS_Store
+Thumbs.db

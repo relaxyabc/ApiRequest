@@ -1,0 +1,38 @@
+// Light theme inspired by ApiPost: warm paper background, white panels, teal accent.
+export global Theme {
+    out property <color> bg: #f5f4ef;
+    out property <color> panel: #ffffff;
+    out property <color> panel-alt: #faf9f5;
+    out property <color> border: #e3e1d8;
+    out property <color> border-strong: #cfccc0;
+    out property <color> hover: #f0efe8;
+    out property <color> selected: #e6f4ef;
+    out property <color> accent: #0d9b78;
+    out property <color> accent-hover: #0b8a6a;
+    out property <color> accent-soft: #e3f3ee;
+    out property <color> text: #2f2f2b;
+    out property <color> text-muted: #8c8b82;
+    out property <color> text-faint: #b5b3a8;
+    out property <color> danger: #d9534f;
+    out property <color> warning: #e6a23c;
+    out property <color> input-bg: #ffffff;
+    out property <color> overlay: #00000055;
+    out property <color> tab-active: #ffffff;
+    out property <string> font: "Microsoft YaHei UI";
+    out property <string> mono: "Cascadia Mono";
+    out property <length> radius: 6px;
+
+    public pure function method-color(m: string) -> color {
+        if (m == "GET") { return #2f8fd6; }
+        if (m == "POST") { return #4cae6b; }
+        if (m == "PUT") { return #d7a13b; }
+        if (m == "DELETE") { return #d9534f; }
+        if (m == "PATCH") { return #9b6fd0; }
+        if (m == "HEAD") { return #6c8a9a; }
+        if (m == "OPTIONS") { return #8c8b82; }
+        if (m == "SSE") { return #e67e22; }
+        if (m == "WS") { return #3aa0c9; }
+        if (m == "SIO") { return #8e5bd0; }
+        return #8c8b82;
+    }
+}
