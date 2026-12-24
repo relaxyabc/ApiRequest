@@ -51,9 +51,28 @@ impl Format {
     }
 }
 
+/// Parse JSON or YAML text into a JSON value.
+pub fn parse_doc(text: &str) -> Option<Value> {
+    if let Ok(v) = serde_json::from_str::<Value>(text) {
+        return Some(v);
+    }
+    serde_yaml_ng::from_str::<Value>(text).ok()
+}
+
+/// Convert YAML input to JSON text so the JSON-based importers can consume it.
+fn normalize(text: &str) -> String {
+    if serde_json::from_str::<Value>(text).is_ok() {
+        return text.to_string();
+    }
+    match serde_yaml_ng::from_str::<Value>(text) {
+        Ok(v) => serde_json::to_string(&v).unwrap_or_else(|_| text.to_string()),
+        Err(_) => text.to_string(),
+    }
+}
+
 /// Guess the format from the document content; used when the user does not pick one explicitly.
 pub fn detect(text: &str) -> Option<Format> {
-    let doc: Value = serde_json::from_str(text).ok()?;
+    let doc: Value = parse_doc(text)?;
     let schema = doc.pointer("/info/schema").and_then(Value::as_str).unwrap_or("");
     if schema.contains("postman") || doc.get("requests").is_some() && doc.get("info").is_some() {
         return Some(Format::Postman);
@@ -76,6 +95,17 @@ pub fn detect(text: &str) -> Option<Format> {
 }
 
 pub fn import_text(format: Format, text: &str, base_var: Option<&str>) -> Result<Vec<Node>> {
+    if format != Format::Curl {
+        let normalized = normalize(text);
+        let t = normalized.as_str();
+        return match format {
+            Format::Swagger => openapi::import(t, base_var),
+            Format::Postman => postman::import(t),
+            Format::Apifox => apifox::import(t, base_var),
+            Format::YApi => yapi::import(t),
+            Format::Curl => unreachable!(),
+        };
+    }
     match format {
         Format::Swagger => openapi::import(text, base_var),
         Format::Postman => postman::import(text),

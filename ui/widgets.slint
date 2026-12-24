@@ -35,6 +35,8 @@ export global Icons {
     out property <image> file: @image-url("icons/file.svg");
     out property <image> more: @image-url("icons/more.svg");
     out property <image> check: @image-url("icons/check.svg");
+    out property <image> copy: @image-url("icons/copy.svg");
+    out property <image> app: @image-url("icons/app-icon.png");
 }
 
 export component Icon inherits Image {
@@ -78,7 +80,8 @@ export component TextButton inherits Rectangle {
     in property <length> icon-size: 13px;
     callback clicked;
     height: 30px;
-    width: layout.preferred-width;
+    min-width: layout.preferred-width;
+    max-width: layout.preferred-width;
     border-radius: Theme.radius;
     background: !root.enabled ? (root.primary ? #9fd4c4 : Theme.panel) : ta.has-hover ? (root.primary ? Theme.accent-hover : root.danger ? #fbeae9 : Theme.hover) : root.primary ? Theme.accent : root.danger ? Theme.panel : Theme.panel;
     border-width: root.primary ? 0 : 1px;
@@ -88,6 +91,7 @@ export component TextButton inherits Rectangle {
         padding-right: 12px;
         spacing: 6px;
         alignment: center;
+        cross-axis-alignment: center;
         if (root.icon.width > 0): Icon {
             icon: root.icon;
             size: root.icon-size;
@@ -98,6 +102,8 @@ export component TextButton inherits Rectangle {
             font-size: 13px;
             color: !root.enabled ? Theme.text-faint : root.primary ? white : root.danger ? Theme.danger : Theme.text;
             vertical-alignment: center;
+            horizontal-stretch: 0;
+            vertical-stretch: 0;
         }
     }
     ta := TouchArea {
@@ -136,7 +142,7 @@ export component Field inherits Rectangle {
     height: 30px;
     border-radius: 5px;
     border-width: 1px;
-    border-color: input.has-focus ? Theme.accent : ta.has-hover ? Theme.border-strong : Theme.border;
+    border-color: input.has-focus ? Theme.accent : Theme.border;
     background: !root.enabled ? Theme.panel-alt : Theme.input-bg;
     clip: true;
     input := TextInput {
@@ -159,10 +165,6 @@ export component Field inherits Rectangle {
         font-size: root.text-size;
         color: Theme.text-faint;
         text: root.placeholder;
-    }
-    ta := TouchArea {
-        mouse-cursor: MouseCursor.text;
-        clicked => { input.focus(); }
     }
 }
 
@@ -204,10 +206,6 @@ export component TextArea inherits Rectangle {
             edited => { root.edited(self.text); }
         }
     }
-    TouchArea {
-        mouse-cursor: MouseCursor.text;
-        clicked => { ta.focus(); }
-    }
 }
 
 export component Radio inherits Rectangle {
@@ -218,9 +216,11 @@ export component Radio inherits Rectangle {
     height: 28px;
     layout := HorizontalLayout {
         spacing: 6px;
-        alignment: start;
+        alignment: center;
+        cross-axis-alignment: center;
         Rectangle {
             width: 14px;
+            height: 14px;
             border-radius: 7px;
             border-width: root.checked ? 4px : 1px;
             border-color: root.checked ? Theme.accent : Theme.border-strong;
@@ -231,6 +231,8 @@ export component Radio inherits Rectangle {
             font-size: 12.5px;
             color: Theme.text;
             vertical-alignment: center;
+            horizontal-stretch: 0;
+            vertical-stretch: 0;
         }
     }
     TouchArea {
@@ -268,7 +270,8 @@ export component DropMenu inherits Rectangle {
     in property <length> menu-width: 190px;
     callback selected(int);
     height: 30px;
-    width: layout.preferred-width;
+    min-width: layout.preferred-width;
+    max-width: layout.preferred-width;
     border-radius: Theme.radius;
     background: ta.has-hover ? (root.primary ? Theme.accent-hover : Theme.hover) : root.primary ? Theme.accent : Theme.panel;
     border-width: root.primary ? 0 : 1px;
@@ -278,6 +281,7 @@ export component DropMenu inherits Rectangle {
         padding-right: 10px;
         spacing: 6px;
         alignment: center;
+        cross-axis-alignment: center;
         if (root.icon.width > 0): Icon {
             icon: root.icon;
             size: 13px;
@@ -288,6 +292,8 @@ export component DropMenu inherits Rectangle {
             font-size: 13px;
             color: root.primary ? white : Theme.text;
             vertical-alignment: center;
+            horizontal-stretch: 0;
+            vertical-stretch: 0;
         }
         if (root.show-chevron): Icon {
             icon: Icons.chevron-down;
@@ -398,6 +404,7 @@ export component KvTable inherits Rectangle {
         for row[i] in root.rows: HorizontalLayout {
             height: 30px;
             spacing: 8px;
+            cross-axis-alignment: center;
             Check {
                 checked: row.enabled;
                 toggled => { root.set-enabled(i, !row.enabled); }
@@ -458,6 +465,7 @@ export component FormTable inherits Rectangle {
         for row[i] in root.rows: HorizontalLayout {
             height: 30px;
             spacing: 8px;
+            cross-axis-alignment: center;
             Check {
                 checked: row.enabled;
                 toggled => { root.set-enabled(i, !row.enabled); }

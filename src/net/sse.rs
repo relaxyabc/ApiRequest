@@ -14,6 +14,7 @@ pub enum StreamEvent {
 
 pub fn run(prep: PreparedRequest, cancel: Arc<AtomicBool>, mut on_event: impl FnMut(StreamEvent) + Send + 'static) {
     let _ = run_inner(prep, &cancel, &mut on_event);
+    on_event(StreamEvent::Closed);
 }
 
 fn run_inner(prep: PreparedRequest, cancel: &Arc<AtomicBool>, on_event: &mut impl FnMut(StreamEvent)) -> anyhow::Result<()> {
@@ -72,11 +73,15 @@ fn run_inner(prep: PreparedRequest, cancel: &Arc<AtomicBool>, on_event: &mut imp
             "event" => event = value,
             "data" => data.push(value),
             "id" => id = value,
-            _ => {}
+            "retry" => {}
+            _ => on_event(StreamEvent::Text(line)),
         }
     }
     let _ = start;
-    on_event(StreamEvent::Closed);
+    if !data.is_empty() {
+        on_event(StreamEvent::Sse { event, id, data: data.join("
+") });
+    }
     Ok(())
 }
 

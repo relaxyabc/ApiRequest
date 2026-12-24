@@ -1,4 +1,5 @@
 use crate::net::PreparedRequest;
+use std::net::ToSocketAddrs;
 use tungstenite::client::IntoClientRequest;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -36,13 +37,48 @@ fn run_inner(prep: PreparedRequest, cancel: &AtomicBool, outbox: &Outbox, on_eve
             tungstenite::http::header::HeaderValue::from_str(v)?,
         );
     }
-    let (mut socket, resp) = match tungstenite::connect(request) {
+    let uri = request.uri().clone();
+    let host = uri.host().ok_or_else(|| anyhow::anyhow!("URL 缺少主机名"))?.trim_start_matches('[').trim_end_matches(']').to_string();
+    let tls = matches!(uri.scheme_str(), Some("wss") | Some("https"));
+    let port = uri.port_u16().unwrap_or(if tls { 443 } else { 80 });
+    let mut addrs: Vec<std::net::SocketAddr> = (host.as_str(), port).to_socket_addrs()?.collect();
+    addrs.sort_by_key(|a| if a.is_ipv4() { 0 } else { 1 });
+    let mut stream = None;
+    let mut last_err = None;
+    for addr in &addrs {
+        match std::net::TcpStream::connect_timeout(addr, std::time::Duration::from_secs(4)) {
+            Ok(s) => { stream = Some(s); break; }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let Some(stream) = stream else {
+        on_event(WsEvent::Error(format!("连接失败: {}", last_err.map(|e| e.to_string()).unwrap_or_else(|| "无法解析主机".into()))));
+        on_event(WsEvent::Closed);
+        return Ok(());
+    };
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(10)));
+    let handshake = if tls { tungstenite::client_tls(request, stream).map_err(|e| e.to_string()) } else { tungstenite::client::client(request, tungstenite::stream::MaybeTlsStream::Plain(stream)).map_err(|e| e.to_string()) };
+    let (mut socket, resp) = match handshake {
         Ok(v) => v,
         Err(e) => {
             on_event(WsEvent::Error(format!("连接失败: {}", e)));
+            on_event(WsEvent::Closed);
             return Ok(());
         }
     };
+    match socket.get_mut() {
+        tungstenite::stream::MaybeTlsStream::Plain(s) => {
+            let _ = s.set_read_timeout(None);
+            let _ = s.set_write_timeout(None);
+        }
+        tungstenite::stream::MaybeTlsStream::Rustls(s) => {
+            let _ = s.sock.set_read_timeout(None);
+            let _ = s.sock.set_write_timeout(None);
+        }
+        _ => {}
+    }
     let headers = resp
         .headers()
         .iter()
@@ -103,5 +139,33 @@ fn run_inner(prep: PreparedRequest, cancel: &AtomicBool, outbox: &Outbox, on_eve
         if !had_pending {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connect_failure_reports_error_and_closed() {
+        let prep = PreparedRequest { method: "GET".into(), url: "ws://10.255.255.1:9/".into(), headers: vec![], body: crate::net::BodyPayload::None };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let outbox: Outbox = Arc::new(Mutex::new(Vec::new()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            run(prep, cancel, outbox, move |ev| {
+                let tag = match ev {
+                    WsEvent::Error(e) => format!("error:{e}"),
+                    WsEvent::Closed => "closed".into(),
+                    WsEvent::Connected(..) => "connected".into(),
+                    WsEvent::In(_) | WsEvent::Out(_) => "msg".into(),
+                };
+                let _ = tx.send(tag);
+            });
+        });
+        let first = rx.recv_timeout(std::time::Duration::from_secs(15)).expect("first event");
+        let second = rx.recv_timeout(std::time::Duration::from_secs(3)).expect("second event");
+        assert!(first.starts_with("error:"), "got {first}");
+        assert_eq!(second, "closed");
     }
 }

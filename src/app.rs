@@ -10,7 +10,6 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 enum UiEvent {
     Http { id: Id, result: HttpResult },
@@ -56,6 +55,7 @@ pub struct App {
     rx: mpsc::Receiver<UiEvent>,
     dirty: bool,
     prompt: Option<PromptAction>,
+    pending_delete: Option<Id>,
     filter: String,
 
     tree: Rc<VecModel<TreeNode>>,
@@ -73,9 +73,7 @@ pub struct App {
 }
 
 fn time_hms() -> String {
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-    let (h, m, s) = ((secs / 3600) % 24, (secs / 60) % 60, secs % 60);
-    format!("{:02}:{:02}:{:02}", h, m, s)
+    chrono::Local::now().format("%H:%M:%S").to_string()
 }
 
 impl App {
@@ -95,6 +93,7 @@ impl App {
             rx,
             dirty: false,
             prompt: None,
+            pending_delete: None,
             filter: String::new(),
             tree: Rc::new(VecModel::default()),
             tabs_model: Rc::new(VecModel::default()),
@@ -430,6 +429,7 @@ impl App {
                 let c2 = cancel.clone();
                 let mut resp = ResponseState::default();
                 resp.msgs.clear();
+                resp.msgs.push(StreamMsg { time: time_hms().into(), direction: "info".into(), label: "连接".into(), text: "正在连接…".into() });
                 self.responses.insert(id.clone(), resp);
                 self.streams.insert(
                     id.clone(),
@@ -455,6 +455,7 @@ impl App {
                 let ob2 = outbox.clone();
                 let mut resp = ResponseState::default();
                 resp.msgs.clear();
+                resp.msgs.push(StreamMsg { time: time_hms().into(), direction: "info".into(), label: "连接".into(), text: "正在连接…".into() });
                 self.responses.insert(id.clone(), resp);
                 self.streams.insert(id.clone(), StreamHandle { cancel, ws_outbox: outbox, sio_outbox: Arc::new(Mutex::new(Vec::new())) });
                 std::thread::spawn(move || {
@@ -477,6 +478,7 @@ impl App {
                 let ob2 = outbox.clone();
                 let mut resp = ResponseState::default();
                 resp.msgs.clear();
+                resp.msgs.push(StreamMsg { time: time_hms().into(), direction: "info".into(), label: "连接".into(), text: "正在连接…".into() });
                 self.responses.insert(id.clone(), resp);
                 self.streams.insert(id.clone(), StreamHandle { cancel, ws_outbox: Arc::new(Mutex::new(Vec::new())), sio_outbox: outbox });
                 let (stx, srx) = mpsc::channel();
@@ -580,14 +582,17 @@ impl App {
             4 => io::Format::YApi,
             _ => io::Format::Curl,
         };
+        let pasted = self.app.get_import_text().trim().to_string();
+        let mut from_paste = false;
         let text = if format == io::Format::Curl {
-            self.app.get_import_text().to_string()
-        } else if format_idx == 1 {
-            let url = self.app.get_import_url().to_string();
-            if url.trim().is_empty() {
-                self.app.set_import_status("请填写 Swagger URL".into());
+            if pasted.is_empty() {
+                self.app.set_import_status("请粘贴 cURL 命令".into());
                 return;
             }
+            from_paste = true;
+            pasted
+        } else if format_idx == 1 && !self.app.get_import_url().trim().is_empty() {
+            let url = self.app.get_import_url().to_string();
             self.set_status("正在下载 Swagger 文档…");
             let client = match net::http::client() {
                 Ok(c) => c,
@@ -609,10 +614,16 @@ impl App {
                     return;
                 }
             }
+        } else if !pasted.is_empty() {
+            from_paste = true;
+            pasted
+        } else if format_idx == 1 {
+            self.app.set_import_status("请填写 Swagger URL，或直接粘贴文档内容".into());
+            return;
         } else {
             let path = self.app.get_import_file().to_string();
             if path.trim().is_empty() {
-                self.app.set_import_status("请选择文件".into());
+                self.app.set_import_status("请选择文件，或直接粘贴文档内容".into());
                 return;
             }
             match std::fs::read_to_string(path.trim()) {
@@ -623,7 +634,7 @@ impl App {
                 }
             }
         };
-        let format = if format_idx == 0 { io::detect(&text).unwrap_or(format) } else { format };
+        let format = if from_paste || format_idx == 0 { io::detect(&text).unwrap_or(format) } else { format };
         let base_var = self.base_var_name();
         match io::import_text(format, &text, base_var.as_deref()) {
             Ok(nodes) => {
@@ -823,6 +834,8 @@ fn bind(state: &Rc<RefCell<App>>) {
     cb!(on_send_message, event: SharedString, text: SharedString);
     cb!(on_clear_stream,);
     cb!(on_save_response,);
+    cb!(on_copy_header, i: i32);
+    cb!(on_copy_headers_all,);
     cb!(on_set_import_format, i: i32);
     cb!(on_browse_import,);
     cb!(on_do_import,);
@@ -835,7 +848,11 @@ fn bind(state: &Rc<RefCell<App>>) {
     cb!(on_do_export,);
     cb!(on_move_to, target: SharedString);
     cb!(on_prompt_ok, v: SharedString);
+    cb!(on_confirm_ok,);
+    cb!(on_confirm_cancel,);
+    cb!(on_delete_current,);
     cb!(on_env_add,);
+    cb!(on_env_delete,);
     cb!(on_env_rename, current: SharedString);
     cb!(on_env_var_enabled, i: i32, v: bool);
     cb!(on_env_var_name, i: i32, v: SharedString);
@@ -965,30 +982,57 @@ impl App {
                     self.save_if_dirty();
                 }
             }
-            (true, 2) | (false, 2) => self.start_rename(&id),
-            (true, 3) | (false, 3) => {
+            (true, 2) => self.start_rename(&id),
+            (true, 3) | (false, 2) => {
                 self.refresh_folders(&id);
                 self.app.set_show_move(true);
             }
-            (true, 4) | (false, 4) => {
-                let name = find_node(&self.project.root, &id).map(|n| n.name.clone()).unwrap_or_default();
-                if remove_node(&mut self.project.root, &id).is_some() {
-                    if let Some(h) = self.streams.remove(&id) {
-                        h.cancel.store(true, Ordering::Relaxed);
-                    }
-                    self.tabs.retain(|t| find_node(&self.project.root, t).is_some());
-                    if self.active.as_deref() == Some(id.as_str()) {
-                        self.active = self.tabs.last().cloned();
-                    }
-                    self.mark_dirty();
-                    self.save_if_dirty();
-                    self.refresh_tree();
-                    self.refresh_tabs();
-                    self.refresh_request();
-                    self.set_status(&format!("已删除「{}」", name));
-                }
-            }
+            (true, 4) | (false, 3) => self.ask_delete(&id),
             _ => {}
+        }
+    }
+    fn ask_delete(&mut self, id: &str) {
+        let Some(n) = find_node(&self.project.root, id) else { return };
+        let name = n.name.clone();
+        let text = if n.is_folder() {
+            format!("确定要删除目录「{}」及其下所有接口吗？此操作不可恢复。", name)
+        } else {
+            format!("确定要删除接口「{}」吗？此操作不可恢复。", name)
+        };
+        self.pending_delete = Some(id.to_string());
+        self.app.set_confirm_title("删除确认".into());
+        self.app.set_confirm_text(text.into());
+        self.app.set_show_confirm(true);
+    }
+    fn delete_node(&mut self, id: &str) {
+        let name = find_node(&self.project.root, id).map(|n| n.name.clone()).unwrap_or_default();
+        if remove_node(&mut self.project.root, id).is_some() {
+            if let Some(h) = self.streams.remove(id) {
+                h.cancel.store(true, Ordering::Relaxed);
+            }
+            self.tabs.retain(|t| find_node(&self.project.root, t).is_some());
+            if self.active.as_deref() == Some(id) {
+                self.active = self.tabs.last().cloned();
+            }
+            self.mark_dirty();
+            self.save_if_dirty();
+            self.refresh_all();
+            self.set_status(&format!("已删除「{}」", name));
+        }
+    }
+    fn on_confirm_ok(&mut self) {
+        self.app.set_show_confirm(false);
+        if let Some(id) = self.pending_delete.take() {
+            self.delete_node(&id);
+        }
+    }
+    fn on_confirm_cancel(&mut self) {
+        self.pending_delete = None;
+        self.app.set_show_confirm(false);
+    }
+    fn on_delete_current(&mut self) {
+        if let Some(id) = self.active.clone() {
+            self.ask_delete(&id);
         }
     }
     fn start_rename(&mut self, id: &str) {
@@ -1099,10 +1143,18 @@ impl App {
     fn on_stop(&mut self) { self.stop(); }
     fn on_set_resp_tab(&mut self, i: i32) { self.app.set_resp_tab(i); }
     fn on_send_message(&mut self, event: SharedString, text: SharedString) {
-        let Some(id) = self.active.clone() else { return };
-        let Some(h) = self.streams.get(&id) else { return };
         let text = text.to_string();
         if text.is_empty() { return; }
+        let Some(id) = self.active.clone() else { return };
+        let Some(h) = self.streams.get(&id) else {
+            if let Some(r) = self.responses.get_mut(&id) {
+                r.msgs.push(StreamMsg { time: time_hms().into(), direction: "error".into(), label: "错误".into(), text: "尚未连接，请先点击「发送」建立连接".into() });
+            }
+            if self.active.as_deref() == Some(id.as_str()) {
+                self.refresh_response();
+            }
+            return;
+        };
         let _ = h.ws_outbox.lock().map(|mut q| q.push(text.clone()));
         let _ = h.sio_outbox.lock().map(|mut q| q.push((event.to_string(), text)));
     }
@@ -1111,6 +1163,26 @@ impl App {
             if let Some(r) = self.responses.get_mut(&id) { r.msgs.clear(); }
         }
         self.refresh_response();
+    }
+    fn copy_text(&mut self, text: String, ok_msg: &str) {
+        match arboard::Clipboard::new().and_then(|mut c| c.set_text(text)) {
+            Ok(()) => self.set_status(ok_msg),
+            Err(e) => self.set_status(&format!("复制失败: {}", e)),
+        }
+    }
+    fn on_copy_header(&mut self, i: i32) {
+        let Some(row) = self.resp_headers.row_data(i as usize) else { return };
+        let line = format!("{}: {}", row.key, row.value);
+        self.copy_text(line, &format!("已复制响应头 {}", row.key));
+    }
+    fn on_copy_headers_all(&mut self) {
+        let lines: Vec<String> = self.resp_headers.iter().map(|h| format!("{}: {}", h.key, h.value)).collect();
+        if lines.is_empty() {
+            return;
+        }
+        let n = lines.len();
+        self.copy_text(lines.join("
+"), &format!("已复制全部响应头（{} 条）", n));
     }
     fn on_save_response(&mut self) {
         if let Some(p) = rfd::FileDialog::new().set_file_name("response.txt").save_file() {
@@ -1178,6 +1250,18 @@ impl App {
         self.app.set_prompt_title("新建环境".into());
         self.app.set_prompt_text("".into());
         self.app.set_show_prompt(true);
+    }
+    fn on_env_delete(&mut self) {
+        if self.project.envs.len() <= 1 {
+            self.app.set_env_status("至少保留一个环境".into());
+            return;
+        }
+        let idx = self.project.active_env.min(self.project.envs.len() - 1);
+        let name = self.project.envs.remove(idx).name;
+        self.project.active_env = idx.min(self.project.envs.len() - 1);
+        self.mark_dirty();
+        self.app.set_env_status(format!("已删除环境「{}」", name).into());
+        self.refresh_env();
     }
     fn on_env_rename(&mut self, _current: SharedString) {
         self.prompt = Some(PromptAction::RenameEnv(self.project.active_env));

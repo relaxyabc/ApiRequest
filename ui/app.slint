@@ -12,11 +12,11 @@ export struct FolderRow { id: string, name: string, depth: int }
 export component MainWindow inherits Window {
     title: "api-request";
     width: 1280px;
-    height: 820px;
+    height: 760px;
     default-font-family: Theme.font;
     default-font-size: 13px;
     background: Theme.bg;
-    icon: @image-url("icons/http.svg");
+    icon: @image-url("icons/app-icon.png");
 
     // ---- header ----
     in-out property <string> project-name: "我的项目";
@@ -126,6 +126,8 @@ export component MainWindow inherits Window {
     in-out property <string> stream-event: "message";
     in-out property <bool> can-send-messages: false;
     callback set-resp-tab(int);
+    callback copy-header(int);
+    callback copy-headers-all;
     callback send-message(string, string);
     callback clear-stream;
     callback save-response;
@@ -159,6 +161,12 @@ export component MainWindow inherits Window {
     in-out property <[FolderRow]> folders;
     callback move-to(string);
 
+    in-out property <bool> show-confirm;
+    in-out property <string> confirm-title;
+    in-out property <string> confirm-text;
+    callback confirm-ok;
+    callback confirm-cancel;
+    callback delete-current;
     in-out property <bool> show-prompt;
     in-out property <string> prompt-title;
     in-out property <string> prompt-text;
@@ -168,6 +176,7 @@ export component MainWindow inherits Window {
     in-out property <[KvRow]> env-vars;
     in-out property <string> env-status;
     callback env-add;
+    callback env-delete;
     callback env-rename(string);
     callback env-var-enabled(int, bool);
     callback env-var-name(int, string);
@@ -185,12 +194,19 @@ export component MainWindow inherits Window {
             HorizontalLayout {
                 padding-left: 16px;
                 padding-right: 16px;
-                spacing: 14px;
-                alignment: center;
+                spacing: 12px;
+                cross-axis-alignment: center;
                 HorizontalLayout {
                     alignment: center;
+                    cross-axis-alignment: center;
+                    horizontal-stretch: 0;
                     spacing: 8px;
-                    Icon { icon: Icons.http; size: 22px; tint: Theme.accent; }
+                    Image {
+                        source: Icons.app;
+                        width: 26px;
+                        height: 26px;
+                        image-fit: contain;
+                    }
                     Text {
                         text: "api-request";
                         font-size: 16px;
@@ -208,20 +224,21 @@ export component MainWindow inherits Window {
                 }
                 Rectangle {
                     horizontal-stretch: 1;
-                    min-width: 240px;
-                    max-width: 420px;
+                    min-width: 200px;
                     height: 32px;
                     border-radius: 6px;
                     background: Theme.bg;
                     border-width: 1px;
-                    border-color: search-ta.has-hover || search-input.has-focus ? Theme.border-strong : Theme.border;
+                    border-color: search-input.has-focus ? Theme.accent : Theme.border;
                     HorizontalLayout {
                         padding-left: 10px;
                         padding-right: 10px;
                         spacing: 8px;
-                        alignment: center;
+                        alignment: start;
+                        cross-axis-alignment: center;
                         Icon { icon: Icons.search; size: 14px; tint: Theme.text-muted; }
                         search-input := TextInput {
+                            horizontal-stretch: 1;
                             vertical-alignment: center;
                             font-size: 13px;
                             color: Theme.text;
@@ -231,15 +248,12 @@ export component MainWindow inherits Window {
                         }
                     }
                     if (search-input.text == ""): Text {
-                        x: 36px;
+                        x: 32px;
+                        height: parent.height;
                         text: "搜索接口 / URL";
                         font-size: 13px;
                         color: Theme.text-faint;
                         vertical-alignment: center;
-                    }
-                    search-ta := TouchArea {
-                        mouse-cursor: MouseCursor.text;
-                        clicked => { search-input.focus(); }
                     }
                 }
                 DropMenu {
@@ -442,11 +456,16 @@ export component MainWindow inherits Window {
                             background: root.active-tab == i ? Theme.tab-active : tab-ta.has-hover ? Theme.hover : transparent;
                             border-width: root.active-tab == i ? 1px : 0px;
                             border-color: Theme.border;
+                            tab-ta := TouchArea {
+                                mouse-cursor: MouseCursor.pointer;
+                                clicked => { root.select-tab(i); }
+                            }
                             HorizontalLayout {
                                 padding-left: 8px;
                                 padding-right: 2px;
                                 spacing: 6px;
                                 alignment: center;
+                                cross-axis-alignment: center;
                                 Tag {
                                     text: tab.method;
                                 }
@@ -464,10 +483,6 @@ export component MainWindow inherits Window {
                                     icon-size: 12px;
                                     clicked => { root.close-tab(i); }
                                 }
-                            }
-                            tab-ta := TouchArea {
-                                mouse-cursor: MouseCursor.pointer;
-                                clicked => { root.select-tab(i); }
                             }
                         }
                         if (root.tabs.length == 0): Text {
@@ -509,6 +524,7 @@ export component MainWindow inherits Window {
                                 HorizontalLayout {
                                     height: 32px;
                                     spacing: 8px;
+                                    cross-axis-alignment: center;
                                     Text {
                                         text: "名称";
                                         font-size: 12px;
@@ -524,11 +540,17 @@ export component MainWindow inherits Window {
                                     if (root.req-kind != "http"): Tag {
                                         text: root.req-kind == "sse" ? "SSE" : root.req-kind == "websocket" ? "WS" : "SIO";
                                     }
+                                    IconButton {
+                                        icon: Icons.trash;
+                                        icon-size: 14px;
+                                        clicked => { root.delete-current(); }
+                                    }
                                 }
                                 // url row
                                 HorizontalLayout {
                                     height: 34px;
                                     spacing: 8px;
+                                    cross-axis-alignment: center;
                                     if (root.req-kind == "http"): DropMenu {
                                         label: root.req-method;
                                         items: root.methods;
@@ -690,7 +712,7 @@ export component MainWindow inherits Window {
                                                 Radio { label: "自动"; checked: root.raw-type == "auto"; toggled => { root.set-raw-type("auto"); } }
                                             }
                                             TextArea {
-                                                height: 260px;
+                                                height: 180px;
                                                 text: root.raw-body;
                                                 edited(t) => { root.set-raw-body(t); }
                                             }
@@ -755,7 +777,7 @@ export component MainWindow inherits Window {
                                     }
                                     // Notes
                                     if (root.editor-tab == (root.req-kind == "http" ? 4 : 2)): TextArea {
-                                        height: 200px;
+                                        height: 150px;
                                         mono: false;
                                         text: root.req-desc;
                                         placeholder: "接口备注";
@@ -776,6 +798,7 @@ export component MainWindow inherits Window {
                                 HorizontalLayout {
                                     height: 30px;
                                     spacing: 16px;
+                                    cross-axis-alignment: center;
                                     SectionTabs {
                                         labels: root.req-kind == "http" ? ["Body", "响应头", "Cookies"] : ["实时响应"];
                                         current: root.resp-tab;
@@ -801,6 +824,12 @@ export component MainWindow inherits Window {
                                         vertical-alignment: center;
                                     }
                                     Rectangle { horizontal-stretch: 1; }
+                                    if (root.req-kind == "http" && root.resp-tab == 1): TextButton {
+                                        icon: Icons.copy;
+                                        text: "复制全部";
+                                        enabled: root.resp-headers.length > 0;
+                                        clicked => { root.copy-headers-all(); }
+                                    }
                                     if (root.req-kind == "http"): TextButton {
                                         icon: Icons.export;
                                         text: "保存响应";
@@ -817,7 +846,7 @@ export component MainWindow inherits Window {
                                     background: Theme.border;
                                 }
                                 if (root.req-kind == "http" && root.resp-tab == 0): TextArea {
-                                    height: 320px;
+                                    height: 220px;
                                     text: root.resp-body;
                                     read-only: true;
                                     placeholder: "点击「发送」后在此查看响应";
@@ -828,15 +857,21 @@ export component MainWindow inherits Window {
                                     HorizontalLayout {
                                         height: 24px;
                                         spacing: 8px;
-                                        Text { text: "Header"; font-size: 11px; color: Theme.text-muted; vertical-alignment: center; width: 260px; }
-                                        Text { text: "Value"; font-size: 11px; color: Theme.text-muted; vertical-alignment: center; }
+                                        Text { text: "Header"; font-size: 11px; color: Theme.text-muted; vertical-alignment: center; width: 260px; height: 20px; }
+                                        Text { text: "Value"; font-size: 11px; color: Theme.text-muted; vertical-alignment: center; height: 20px; horizontal-stretch: 1; }
+                                        Rectangle { width: 28px; }
                                     }
-                                    for h in root.resp-headers: HorizontalLayout {
-                                        height: 26px;
+                                    for h[i] in root.resp-headers: HorizontalLayout {
+                                        height: 30px;
                                         spacing: 8px;
-                                        alignment: center;
+                                        cross-axis-alignment: center;
                                         Field { text: h.key; read-only: true; enabled: false; width: 260px; mono: true; text-size: 12px; }
                                         Field { text: h.value; read-only: true; enabled: false; mono: true; text-size: 12px; horizontal-stretch: 1; }
+                                        IconButton {
+                                            icon: Icons.copy;
+                                            icon-size: 13px;
+                                            clicked => { root.copy-header(i); }
+                                        }
                                     }
                                     if (root.resp-headers.length == 0): Text {
                                         text: "暂无响应头";
@@ -877,17 +912,19 @@ export component MainWindow inherits Window {
                                                 HorizontalLayout {
                                                     padding: 8px;
                                                     spacing: 8px;
+                                                    alignment: start;
+                                                    cross-axis-alignment: start;
                                                     Text {
                                                         text: msg.time;
                                                         font-size: 11px;
                                                         font-family: Theme.mono;
                                                         color: Theme.text-muted;
                                                         vertical-alignment: top;
+                                                        horizontal-stretch: 0;
                                                     }
                                                     if (msg.label != ""): Tag {
                                                         text: msg.label;
                                                         tint: msg.direction == "out" ? Theme.accent : msg.direction == "error" ? Theme.danger : Theme.method-color("WS");
-                                                        y: 0px;
                                                     }
                                                     Text {
                                                         text: msg.text;
@@ -913,6 +950,7 @@ export component MainWindow inherits Window {
                                     if (root.can-send-messages): HorizontalLayout {
                                         height: 32px;
                                         spacing: 8px;
+                                        cross-axis-alignment: center;
                                         if (root.req-kind == "socketio"): Field {
                                             text: root.stream-event;
                                             placeholder: "事件名";
@@ -981,8 +1019,9 @@ export component MainWindow inherits Window {
         TouchArea { }
         Rectangle {
             x: (parent.width - 620px) / 2;
+            y: (parent.height - 500px) / 2;
             width: 620px;
-            height: 560px;
+            height: 500px;
             border-radius: 10px;
             background: Theme.panel;
             border-width: 1px;
@@ -990,9 +1029,9 @@ export component MainWindow inherits Window {
             VerticalLayout {
                 padding: 20px;
                 spacing: 12px;
-                Text { text: "导入项目"; font-size: 16px; font-weight: 700; color: Theme.text; }
+                Text { text: "导入项目"; font-size: 16px; font-weight: 700; color: Theme.text; height: 24px; }
                 Rectangle { height: 1px; background: Theme.border; }
-                Text { text: "数据来源"; font-size: 12.5px; color: Theme.text-muted; }
+                Text { text: "数据来源"; font-size: 12.5px; color: Theme.text-muted; height: 18px; }
                 HorizontalLayout {
                     height: 28px;
                     spacing: 18px;
@@ -1010,17 +1049,17 @@ export component MainWindow inherits Window {
                     Text { text: "URL"; font-size: 12.5px; color: Theme.text-muted; vertical-alignment: center; width: 40px; }
                     Field { text: root.import-url; placeholder: "https://example.com/swagger/v1/swagger.json"; mono: true; edited(t) => { root.set-import-url(t); } horizontal-stretch: 1; }
                 }
-                if (root.import-format == 5): TextArea {
-                    height: 220px;
-                    text: root.import-text;
-                    placeholder: "粘贴 cURL 命令，可一次粘贴多条（每条以 curl 开头）";
-                    edited(t) => { root.set-import-text(t); }
-                }
                 if (root.import-format != 5): HorizontalLayout {
                     height: 30px;
                     spacing: 8px;
                     Field { text: root.import-file; placeholder: "选择文件（.json / .yaml）"; edited(t) => { root.set-import-file(t); } horizontal-stretch: 1; }
                     TextButton { icon: Icons.file; text: "选择文件"; clicked => { root.browse-import(); } }
+                }
+                TextArea {
+                    height: 170px;
+                    text: root.import-text;
+                    placeholder: root.import-format == 5 ? "粘贴 cURL 命令，可一次粘贴多条（每条以 curl 开头）" : "或直接粘贴 JSON / YAML 内容（如 OpenAPI、Postman 集合等）";
+                    edited(t) => { root.set-import-text(t); }
                 }
                 HorizontalLayout {
                     height: 28px;
@@ -1042,6 +1081,7 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     height: 32px;
                     alignment: end;
+                    cross-axis-alignment: center;
                     spacing: 10px;
                     TextButton { text: "取消"; clicked => { root.show-import = false; } }
                     TextButton { text: "导入"; primary: true; clicked => { root.do-import(); } }
@@ -1069,10 +1109,10 @@ export component MainWindow inherits Window {
             VerticalLayout {
                 padding: 20px;
                 spacing: 12px;
-                Text { text: "导出项目"; font-size: 16px; font-weight: 700; color: Theme.text; }
+                Text { text: "导出项目"; font-size: 16px; font-weight: 700; color: Theme.text; height: 24px; }
                 Rectangle { height: 1px; background: Theme.border; }
-                Text { text: "注意：导出为 OpenAPI 3.0 (Swagger) JSON 文件，可导入到 ApiPost / Apifox / Postman 等工具。"; font-size: 12px; color: Theme.text-muted; wrap: TextWrap.word-wrap; }
-                Text { text: "导出类型"; font-size: 12.5px; color: Theme.text-muted; }
+                Text { text: "注意：导出为 OpenAPI 3.0 (Swagger) JSON 文件，可导入到 ApiPost / Apifox / Postman 等工具。"; font-size: 12px; color: Theme.text-muted; wrap: TextWrap.word-wrap; height: 36px; }
+                Text { text: "导出类型"; font-size: 12.5px; color: Theme.text-muted; height: 18px; }
                 HorizontalLayout {
                     height: 44px;
                     alignment: start;
@@ -1097,9 +1137,9 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     height: 24px;
                     spacing: 8px;
-                    alignment: center;
+                    alignment: start;
                     Check { checked: root.export-selected-count == root.export-list.length && root.export-list.length > 0; toggled => { root.toggle-export-all(root.export-selected-count != root.export-list.length); } }
-                    Text { text: "接口和接口用例 (" + root.export-selected-count + "/" + root.export-list.length + ")"; font-size: 12.5px; color: Theme.text; vertical-alignment: center; }
+                    Text { text: "接口和接口用例 (" + root.export-selected-count + "/" + root.export-list.length + ")"; font-size: 12.5px; color: Theme.text; vertical-alignment: center; vertical-stretch: 0; horizontal-stretch: 0; }
                 }
                 ScrollView {
                     vertical-stretch: 1;
@@ -1116,7 +1156,7 @@ export component MainWindow inherits Window {
                                 padding-left: 8px;
                                 padding-right: 8px;
                                 spacing: 8px;
-                                alignment: center;
+                                alignment: start;
                                 Check { checked: item.selected; toggled => { root.toggle-export-item(i); } }
                                 Tag { text: item.method; }
                                 Text { text: item.title; font-size: 12.5px; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
@@ -1144,6 +1184,7 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     height: 32px;
                     alignment: end;
+                    cross-axis-alignment: center;
                     spacing: 10px;
                     TextButton { text: "取消"; clicked => { root.show-export = false; } }
                     TextButton { text: "导出"; primary: true; clicked => { root.do-export(); } }
@@ -1171,7 +1212,7 @@ export component MainWindow inherits Window {
             VerticalLayout {
                 padding: 18px;
                 spacing: 10px;
-                Text { text: "移动到目录"; font-size: 15px; font-weight: 700; color: Theme.text; }
+                Text { text: "移动到目录"; font-size: 15px; font-weight: 700; color: Theme.text; height: 22px; }
                 Rectangle { height: 1px; background: Theme.border; }
                 ScrollView {
                     vertical-stretch: 1;
@@ -1188,49 +1229,13 @@ export component MainWindow inherits Window {
                                 spacing: 6px;
                                 alignment: center;
                                 Icon { icon: Icons.folder; size: 14px; tint: Theme.text-muted; }
-                                Text { text: f.name; font-size: 13px; color: Theme.text; vertical-alignment: center; }
+                                Text { text: f.name; font-size: 13px; color: Theme.text; vertical-alignment: center; vertical-stretch: 0; horizontal-stretch: 0; }
                             }
                             f-ta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.show-move = false; root.move-to(f.id); } }
                         }
                     }
                 }
                 TextButton { text: "取消"; clicked => { root.show-move = false; } }
-            }
-        }
-    }
-
-    Rectangle {
-        visible: root.show-prompt;
-        x: 0;
-        y: 0;
-        width: 100%;
-        height: 100%;
-        background: Theme.overlay;
-        TouchArea { }
-        Rectangle {
-            x: (parent.width - 420px) / 2;
-            width: 420px;
-            height: 180px;
-            border-radius: 10px;
-            background: Theme.panel;
-            border-width: 1px;
-            border-color: Theme.border;
-            VerticalLayout {
-                padding: 18px;
-                spacing: 12px;
-                Text { text: root.prompt-title; font-size: 15px; font-weight: 700; color: Theme.text; }
-                prompt-field := Field {
-                    text: root.prompt-text;
-                    edited(t) => { root.prompt-text = t; }
-                    accepted(t) => { root.prompt-ok(t); }
-                }
-                HorizontalLayout {
-                    height: 32px;
-                    alignment: end;
-                    spacing: 10px;
-                    TextButton { text: "取消"; clicked => { root.show-prompt = false; } }
-                    TextButton { text: "确定"; primary: true; clicked => { root.prompt-ok(root.prompt-text); } }
-                }
             }
         }
     }
@@ -1254,9 +1259,9 @@ export component MainWindow inherits Window {
             VerticalLayout {
                 padding: 20px;
                 spacing: 12px;
-                Text { text: "环境管理"; font-size: 16px; font-weight: 700; color: Theme.text; }
+                Text { text: "环境管理"; font-size: 16px; font-weight: 700; color: Theme.text; height: 24px; }
                 Rectangle { height: 1px; background: Theme.border; }
-                Text { text: "在 URL / 参数 / Header / Body 中用 {{变量名}} 引用环境变量。内置变量请用双层花括号包裹：$timestamp、$uuid、$datetime、$randomInt"; font-size: 12px; color: Theme.text-muted; wrap: TextWrap.word-wrap; }
+                Text { text: "在 URL / 参数 / Header / Body 中用 {{变量名}} 引用环境变量。内置变量请用双层花括号包裹：$timestamp、$uuid、$datetime、$randomInt"; font-size: 12px; color: Theme.text-muted; wrap: TextWrap.word-wrap; height: 36px; }
                 HorizontalLayout {
                     height: 30px;
                     spacing: 8px;
@@ -1268,21 +1273,28 @@ export component MainWindow inherits Window {
                     }
                     TextButton { icon: Icons.edit; text: "重命名"; clicked => { root.env-rename(root.env-names[max(0, min(root.env-index, root.env-names.length - 1))]); } }
                     TextButton { icon: Icons.plus; text: "新建环境"; primary: true; clicked => { root.env-add(); } }
+                    TextButton { icon: Icons.trash; text: "删除"; danger: true; enabled: root.env-names.length > 1; clicked => { root.env-delete(); } }
                 }
-                KvTable {
+                ScrollView {
                     vertical-stretch: 1;
-                    rows: root.env-vars;
-                    set-enabled(i, v) => { root.env-var-enabled(i, v); }
-                    set-key(i, t) => { root.env-var-name(i, t); }
-                    set-value(i, t) => { root.env-var-value(i, t); }
-                    remove(i) => { root.env-var-remove(i); }
+                    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                    VerticalLayout {
+                        alignment: start;
+                        KvTable {
+                            rows: root.env-vars;
+                            set-enabled(i, v) => { root.env-var-enabled(i, v); }
+                            set-key(i, t) => { root.env-var-name(i, t); }
+                            set-value(i, t) => { root.env-var-value(i, t); }
+                            remove(i) => { root.env-var-remove(i); }
+                        }
+                    }
                 }
                 HorizontalLayout {
                     height: 30px;
                     alignment: start;
                     TextButton { icon: Icons.plus; text: "添加变量"; clicked => { root.env-var-add(); } }
                 }
-                Text { text: root.env-status; font-size: 12px; color: Theme.danger; height: 16px; vertical-alignment: center; }
+                Text { text: root.env-status; font-size: 12px; color: Theme.text-muted; height: 16px; vertical-alignment: center; }
                 Rectangle { height: 1px; background: Theme.border; }
                 HorizontalLayout {
                     height: 32px;
@@ -1292,4 +1304,76 @@ export component MainWindow inherits Window {
             }
         }
     }
+    Rectangle {
+        visible: root.show-prompt;
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        background: Theme.overlay;
+        TouchArea { }
+        Rectangle {
+            x: (parent.width - 420px) / 2;
+            y: (parent.height - 158px) / 2;
+            width: 420px;
+            height: 158px;
+            border-radius: 10px;
+            background: Theme.panel;
+            border-width: 1px;
+            border-color: Theme.border;
+            VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+                Text { text: root.prompt-title; font-size: 15px; font-weight: 700; color: Theme.text; height: 22px; }
+                prompt-field := Field {
+                    text: root.prompt-text;
+                    edited(t) => { root.prompt-text = t; }
+                    accepted(t) => { root.prompt-ok(t); }
+                }
+                HorizontalLayout {
+                    height: 32px;
+                    alignment: end;
+                    cross-axis-alignment: center;
+                    spacing: 10px;
+                    TextButton { text: "取消"; clicked => { root.show-prompt = false; } }
+                    TextButton { text: "确定"; primary: true; clicked => { root.prompt-ok(root.prompt-text); } }
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        visible: root.show-confirm;
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        background: Theme.overlay;
+        TouchArea { }
+        Rectangle {
+            x: (parent.width - 380px) / 2;
+            y: (parent.height - 150px) / 2;
+            width: 380px;
+            height: 150px;
+            border-radius: 10px;
+            background: Theme.panel;
+            border-width: 1px;
+            border-color: Theme.border;
+            VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+                Text { text: root.confirm-title; font-size: 15px; font-weight: 700; color: Theme.text; height: 22px; }
+                Text { text: root.confirm-text; font-size: 12.5px; color: Theme.text-muted; wrap: TextWrap.word-wrap; height: 36px; }
+                HorizontalLayout {
+                    height: 32px;
+                    alignment: end;
+                    cross-axis-alignment: center;
+                    spacing: 10px;
+                    TextButton { text: "取消"; clicked => { root.confirm-cancel(); } }
+                    TextButton { text: "删除"; danger: true; clicked => { root.confirm-ok(); } }
+                }
+            }
+        }
+    }
+
 }
