@@ -444,6 +444,7 @@ impl App {
         }
         self.refresh_tabs();
         self.refresh_tree();
+        self.refresh_env();
         self.refresh_request();
         self.refresh_response();
     }
@@ -1431,6 +1432,7 @@ impl App {
             self.active = Some(id);
             self.refresh_tabs();
             self.refresh_tree();
+            self.refresh_env();
             self.refresh_request();
             self.refresh_response();
         }
@@ -1583,6 +1585,7 @@ impl App {
         }
         self.mark_dirty();
         self.refresh_tree();
+        self.refresh_env();
     }
     fn on_toggle_expand_all(&mut self) {
         let all_folder_ids: Vec<Id> = collect_folder_ids(&self.project.root);
@@ -1721,6 +1724,7 @@ impl App {
             self.mark_dirty();
             self.save_if_dirty();
             self.refresh_tree();
+            self.refresh_env();
             self.set_status(&format!("已移动 {} 项", moved));
         }
     }
