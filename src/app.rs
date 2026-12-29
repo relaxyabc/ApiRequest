@@ -938,7 +938,6 @@ impl App {
             }
             Some(PromptAction::NewEnv) => {
                 self.project.envs.push(Env { name: value, vars: vec![] });
-                self.project.active_env = self.project.envs.len() - 1;
                 self.mark_dirty();
                 self.refresh_env();
             }

@@ -7,12 +7,27 @@ pub struct Store {
     path: PathBuf,
 }
 
+fn env_bound(nodes: &[crate::model::Node], name: &str) -> bool {
+    nodes.iter().any(|n| n.env.as_deref() == Some(name) || env_bound(&n.children, name))
+}
+
 impl Store {
     pub fn open(path: PathBuf) -> Result<(Store, Project)> {
         if path.exists() {
             let text = fs::read_to_string(&path).with_context(|| format!("读取项目文件失败: {}", path.display()))?;
-            let project: Project = serde_json::from_str(&text)
+            let mut project: Project = serde_json::from_str(&text)
                 .with_context(|| format!("项目文件格式错误: {}", path.display()))?;
+            if project.version < 2 {
+                let active_bound = project
+                    .envs
+                    .get(project.active_env)
+                    .map(|e| env_bound(&project.root, &e.name))
+                    .unwrap_or(false);
+                if active_bound {
+                    project.active_env = 0;
+                }
+                project.version = 2;
+            }
             Ok((Store { path }, project))
         } else {
             Ok((Store { path }, Project::default()))

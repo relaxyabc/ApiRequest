@@ -370,13 +370,13 @@ pub struct Project {
 }
 
 fn default_version() -> u32 {
-    1
+    2
 }
 
 impl Default for Project {
     fn default() -> Self {
         Project {
-            version: 1,
+            version: 2,
             name: "我的项目".into(),
             envs: vec![Env { name: "默认环境".into(), vars: vec![] }],
             active_env: 0,
