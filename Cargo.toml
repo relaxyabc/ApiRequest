@@ -5,6 +5,10 @@ edition = "2021"
 description = "A native desktop API request tool (HTTP / SSE / WebSocket / Socket.IO) built with Slint"
 license = "GPL-3.0"
 
+[[bin]]
+name = "ApiRequest"
+path = "src/main.rs"
+
 [dependencies]
 slint = "1"
 serde = { version = "1", features = ["derive"] }
@@ -17,11 +21,13 @@ anyhow = "1"
 arboard = { version = "3.7.0", default-features = false }
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 serde_yaml_ng = "0.10.0"
+rquickjs = "0.15.0"
+rquickjs-serde = "0.9.0"
 
 [build-dependencies]
 slint-build = "1"
 
 [profile.release]
 opt-level = 3
-lto = "thin"
+lto = false
 strip = true

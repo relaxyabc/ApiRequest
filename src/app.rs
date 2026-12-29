@@ -1,9 +1,11 @@
+use slint::ComponentHandle;
 use crate::io;
+use crate::script;
 use crate::model::*;
 use crate::net::{self, http::HttpResult};
 use crate::store::Store;
 use crate::vars;
-use crate::{FolderRow, FormRow, HeaderRow, KvRow, SelectItem, StreamMsg, Tab, TreeNode};
+use crate::{FolderRow, FormRow, HeaderRow, KvRow, SelectItem, StreamMsg, Tab, TreeNode, Vars};
 use slint::{Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -16,6 +18,9 @@ enum UiEvent {
     Stream { id: Id, direction: &'static str, label: String, text: String },
     StreamConnected { id: Id, status: String },
     StreamClosed { id: Id },
+    Status(String),
+    ScriptLog { id: Id, phase: String, logs: Vec<String>, error: bool },
+    EnvChanged { env_name: String, env: serde_json::Map<String, serde_json::Value>, logs: Vec<String>, phase: String },
 }
 
 #[derive(Default, Clone)]
@@ -27,6 +32,7 @@ struct ResponseState {
     headers: Vec<(String, String)>,
     body: String,
     msgs: Vec<StreamMsg>,
+    script_logs: Vec<StreamMsg>,
 }
 
 struct StreamHandle {
@@ -56,6 +62,12 @@ pub struct App {
     dirty: bool,
     prompt: Option<PromptAction>,
     pending_delete: Option<Id>,
+    pending_delete_multi: Vec<Id>,
+    move_source: Option<Id>,
+    move_sources: Vec<Id>,
+    multi_sel: HashSet<Id>,
+    multi_anchor: Option<Id>,
+    last_candidates: Vec<String>,
     filter: String,
 
     tree: Rc<VecModel<TreeNode>>,
@@ -94,6 +106,12 @@ impl App {
             dirty: false,
             prompt: None,
             pending_delete: None,
+            pending_delete_multi: Vec::new(),
+            move_source: None,
+            move_sources: Vec::new(),
+            multi_sel: HashSet::new(),
+            multi_anchor: None,
+            last_candidates: Vec::new(),
             filter: String::new(),
             tree: Rc::new(VecModel::default()),
             tabs_model: Rc::new(VecModel::default()),
@@ -153,6 +171,79 @@ impl App {
         self.project.envs.get(self.project.active_env).map(|e| vars::build_vars(&e.vars)).unwrap_or_default()
     }
 
+    /// Nearest ancestor folder's bound env name (folders only), if any.
+    fn bound_env_name(&self, node_id: &str) -> Option<String> {
+        let mut cur = node_id.to_string();
+        loop {
+            match parent_of(&self.project.root, &cur)? {
+                Some(pid) => {
+                    if let Some(n) = find_node(&self.project.root, &pid) {
+                        if let Some(env) = &n.env {
+                            return Some(env.clone());
+                        }
+                    }
+                    cur = pid;
+                }
+                None => return None,
+            }
+        }
+    }
+
+    fn resolved_env(&self, node_id: &str) -> Option<&Env> {
+        if let Some(name) = self.bound_env_name(node_id) {
+            if let Some(e) = self.project.envs.iter().find(|e| e.name == name) {
+                return Some(e);
+            }
+        }
+        self.project.envs.get(self.project.active_env)
+    }
+
+    fn vars_for(&self, node_id: &str) -> std::collections::BTreeMap<String, String> {
+        self.resolved_env(node_id).map(|e| vars::build_vars(&e.vars)).unwrap_or_default()
+    }
+
+    fn var_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = vec!["$timestamp".into(), "$uuid".into(), "$datetime".into(), "$randomInt".into()];
+        let env = self.active.as_ref().and_then(|id| self.resolved_env(id)).or_else(|| self.project.envs.get(self.project.active_env));
+        if let Some(e) = env {
+            names.extend(e.vars.iter().filter(|k| k.enabled && !k.key.trim().is_empty()).map(|k| k.key.trim().to_string()));
+        }
+        names
+    }
+
+    fn var_candidates(&self, text: &str) -> Vec<SharedString> {
+        let Some(i) = text.rfind("{{") else { return vec![] };
+        let frag = text[i + 2..].trim_start().to_string();
+        if frag.contains("}}") {
+            return vec![];
+        }
+        self.var_names()
+            .into_iter()
+            .filter(|n| n.to_lowercase().starts_with(&frag.to_lowercase()) && n != &frag)
+            .take(8)
+            .map(Into::into)
+            .collect()
+    }
+
+    fn var_complete(&self, text: &str, name: &str) -> String {
+        match text.rfind("{{") {
+            Some(i) => {
+                let mut r = text[..i + 2].to_string();
+                r.push_str(name);
+                r.push_str("}}");
+                r
+            }
+            None => text.to_string(),
+        }
+    }
+
+    fn raw_env_map(env: &Env) -> serde_json::Map<String, serde_json::Value> {
+        env.vars.iter()
+            .filter(|k| k.enabled && !k.key.trim().is_empty())
+            .map(|k| (k.key.trim().to_string(), serde_json::Value::String(k.value.clone())))
+            .collect()
+    }
+
     fn base_var_name(&self) -> Option<String> {
         let env = self.project.envs.get(self.project.active_env)?;
         env.vars.iter().find(|k| k.enabled && matches!(k.key.trim().to_lowercase().as_str(), "baseurl" | "base_url" | "host")).map(|k| k.key.trim().to_string())
@@ -187,22 +278,30 @@ impl App {
         let active = self.active.clone();
         let expanded = self.expanded.clone();
         let filter = self.filter.clone();
+        let multi = self.multi_sel.clone();
+        self.app.set_multi_count(if multi.len() > 1 { multi.len() as i32 } else { 0 });
         let mut flat = Vec::new();
         flatten(&self.project.root, &|id| expanded.contains(id), &filter, 0, &mut flat);
         self.tree.set_vec(
             flat.into_iter()
-                .map(|n| TreeNode {
-                    id: n.id.clone().into(),
-                    name: n.name.clone().into(),
-                    depth: n.depth as i32,
-                    is_folder: n.is_folder,
-                    open: n.open,
-                    method: match n.kind {
-                        Some(Kind::Http) => n.method.clone().into(),
-                        Some(k) => k.label().into(),
-                        None => SharedString::new(),
-                    },
-                    selected: active.as_deref() == Some(n.id.as_str()),
+                .map(|n| {
+                    let in_set = multi.contains(&n.id);
+                    let selected = if multi.is_empty() { active.as_deref() == Some(n.id.as_str()) } else { in_set };
+                    TreeNode {
+                        id: n.id.clone().into(),
+                        name: n.name.clone().into(),
+                        depth: n.depth as i32,
+                        is_folder: n.is_folder,
+                        open: n.open,
+                        method: match n.kind {
+                            Some(Kind::Http) => n.method.clone().into(),
+                            Some(k) => k.label().into(),
+                            None => SharedString::new(),
+                        },
+                        env: n.env.clone().unwrap_or_default().into(),
+                        selected,
+                        multi: in_set && multi.len() > 1,
+                    }
                 })
                 .collect::<Vec<_>>(),
         );
@@ -227,14 +326,28 @@ impl App {
         self.app.set_active_tab(idx);
     }
 
+    /// Env actually used for the current selection: nearest bound folder wins, else the globally active env.
+    fn effective_env_index(&self) -> usize {
+        if let Some(id) = &self.active {
+            let own = find_node(&self.project.root, id).and_then(|n| n.env.clone());
+            if let Some(name) = own.or_else(|| self.bound_env_name(id)) {
+                if let Some(pos) = self.project.envs.iter().position(|e| e.name == name) {
+                    return pos;
+                }
+            }
+        }
+        self.project.active_env.min(self.project.envs.len().saturating_sub(1))
+    }
+
     fn refresh_env(&mut self) {
         let names: Vec<SharedString> = self.project.envs.iter().map(|e| e.name.clone().into()).collect();
         self.env_names.set_vec(names);
-        self.app.set_env_index(self.project.active_env as i32);
+        let idx = self.effective_env_index();
+        self.app.set_env_index(idx as i32);
         let vars: Vec<KvRow> = self
             .project
             .envs
-            .get(self.project.active_env)
+            .get(idx)
             .map(|e| e.vars.iter().map(kv_row).collect())
             .unwrap_or_default();
         self.env_vars.set_vec(vars);
@@ -280,6 +393,12 @@ impl App {
         self.app.set_auth_value(req.auth.value.clone().into());
         self.app.set_auth_in_query(req.auth.placement == "query");
         self.app.set_req_desc(req.desc.clone().into());
+        let (pre_lang, pre_code) = req.pre_script.as_ref().map(|s| (s.lang.clone(), s.code.clone())).unwrap_or_else(|| ("js".into(), String::new()));
+        let (post_lang, post_code) = req.post_script.as_ref().map(|s| (s.lang.clone(), s.code.clone())).unwrap_or_else(|| ("js".into(), String::new()));
+        self.app.set_pre_lang(pre_lang.into());
+        self.app.set_pre_code(pre_code.into());
+        self.app.set_post_lang(post_lang.into());
+        self.app.set_post_code(post_code.into());
     }
 
     fn refresh_response(&mut self) {
@@ -294,6 +413,7 @@ impl App {
         self.app.set_resp_body(resp.body.clone().into());
         self.resp_headers.set_vec(resp.headers.iter().map(|(k, v)| HeaderRow { key: k.clone().into(), value: v.clone().into() }).collect::<Vec<_>>());
         self.stream_msgs.set_vec(resp.msgs.clone());
+        self.app.set_script_logs(ModelRc::from(Rc::new(VecModel::from(resp.script_logs.clone()))));
     }
 
     fn open_tab(&mut self, id: &str) {
@@ -301,8 +421,12 @@ impl App {
             self.tabs.push(id.to_string());
         }
         self.active = Some(id.to_string());
+        self.multi_sel.clear();
+        self.multi_sel.insert(id.to_string());
+        self.multi_anchor = Some(id.to_string());
         self.refresh_tabs();
         self.refresh_tree();
+        self.refresh_env();
         self.refresh_request();
         self.refresh_response();
     }
@@ -375,27 +499,25 @@ impl App {
     }
 
     fn refresh_folders(&mut self, exclude: &str) {
+        self.refresh_folders_multi(&[exclude.to_string()]);
+    }
+    fn refresh_folders_multi(&mut self, exclude: &[Id]) {
         let mut list = Vec::new();
         collect_folders(&self.project.root, 0, &mut list);
-        let excluded: HashSet<Id> = find_node(&self.project.root, exclude).map(|n| descendant_ids(n)).unwrap_or_default();
+        let mut excluded: HashSet<Id> = HashSet::new();
+        for ex in exclude {
+            if let Some(n) = find_node(&self.project.root, ex) {
+                excluded.extend(descendant_ids(n));
+            }
+            excluded.insert(ex.clone());
+        }
         list.push(("".into(), "（根目录）".into(), 0));
         self.folders.set_vec(
             list.iter()
-                .filter(|(id, _, _)| !excluded.contains(id) && id != exclude)
+                .filter(|(id, _, _)| !excluded.contains(id))
                 .map(|(id, name, depth)| FolderRow { id: id.clone().into(), name: name.clone().into(), depth: *depth as i32 })
                 .collect::<Vec<_>>(),
         );
-    }
-
-    fn ctx_actions_for(&self, id: &str) -> Vec<SharedString> {
-        match find_node(&self.project.root, id) {
-            Some(n) if n.is_folder() => vec!["新建 HTTP 接口", "新建目录", "重命名", "移动到…", "删除"],
-            Some(_) => vec!["重命名", "复制", "移动到…", "删除"],
-            None => vec![],
-        }
-        .into_iter()
-        .map(Into::into)
-        .collect()
     }
 
     fn send(&mut self) {
@@ -404,24 +526,81 @@ impl App {
             self.set_status("请先填写请求 URL");
             return;
         }
-        let vars = self.vars();
-        let prep = match net::build_prepared(&req, &vars) {
+        let env_name = self.resolved_env(&req.id).map(|e| e.name.clone());
+        let mut base_vars = self.vars_for(&req.id);
+        let id = req.id.clone();
+        let tx = self.tx.clone();
+
+        let pre = req.pre_script.clone().filter(|s| !s.is_empty());
+        if let Some(s) = &pre {
+            let raw_env = self.resolved_env(&req.id).map(Self::raw_env_map).unwrap_or_default();
+            self.set_status("执行前置脚本…");
+            let ctx = serde_json::json!({ "env": serde_json::Value::Object(raw_env) });
+            match script::run(&s.lang, &s.code, ctx) {
+                Ok(out) => {
+                    for (k, v) in &out.env {
+                        let val = match v { serde_json::Value::String(x) => x.clone(), other => other.to_string() };
+                        base_vars.insert(k.clone(), val);
+                    }
+                    if !out.logs.is_empty() {
+                        let ev = if req.kind == Kind::Http {
+                            UiEvent::ScriptLog { id: id.clone(), phase: "pre".into(), logs: out.logs.clone(), error: false }
+                        } else {
+                            UiEvent::Stream { id: id.clone(), direction: "info", label: "前置脚本".into(), text: out.logs.join(" / ") }
+                        };
+                        let _ = tx.send(ev);
+                    }
+                }
+                Err(e) => {
+                    if req.kind == Kind::Http {
+                        let _ = tx.send(UiEvent::ScriptLog { id: id.clone(), phase: "pre".into(), logs: vec![format!("执行失败：{}", e)], error: true });
+                    }
+                    self.set_status("前置脚本执行失败，请求已取消（详情见脚本日志）");
+                    return;
+                }
+            }
+        }
+
+        let prep = match net::build_prepared(&req, &base_vars) {
             Ok(p) => p,
             Err(e) => {
                 self.set_status(&format!("请求构建失败: {}", e));
                 return;
             }
         };
-        let id = req.id.clone();
-        let tx = self.tx.clone();
         self.app.set_busy(true);
         self.app.set_send_label("停止".into());
         match req.kind {
             Kind::Http => {
+                let env_name = env_name.clone();
+                let post = req.post_script.clone().filter(|s| !s.is_empty());
+                let raw_env_at_send = if post.is_some() { self.resolved_env(&req.id).map(Self::raw_env_map).unwrap_or_default() } else { Default::default() };
+                if let Some(r) = self.responses.get_mut(&id) {
+                    r.script_logs.clear();
+                }
                 self.set_status("请求中…");
                 std::thread::spawn(move || {
                     let result = net::http::send(prep);
-                    let _ = tx.send(UiEvent::Http { id, result });
+                    let _ = tx.send(UiEvent::Http { id: id.clone(), result: result.clone() });
+                    if let Some(s) = &post {
+                        let body_text = if result.status == 0 { String::new() } else { String::from_utf8_lossy(&result.body).to_string() };
+                        let headers_json: serde_json::Map<String, serde_json::Value> = result.headers.iter().map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone()))).collect();
+                        let ctx = serde_json::json!({
+                            "env": serde_json::Value::Object(raw_env_at_send),
+                            "response": { "status": result.status, "headers": serde_json::Value::Object(headers_json), "body": body_text },
+                        });
+                        match script::run(&s.lang, &s.code, ctx) {
+                            Ok(out) => {
+                                let _ = tx.send(UiEvent::ScriptLog { id: id.clone(), phase: "post".into(), logs: out.logs.clone(), error: false });
+                                if let Some(name) = &env_name {
+                                    let _ = tx.send(UiEvent::EnvChanged { env_name: name.clone(), env: out.env, logs: out.logs, phase: "post".into() });
+                                }
+                            }
+                            Err(e) => {
+                                let _ = tx.send(UiEvent::ScriptLog { id: id.clone(), phase: "post".into(), logs: vec![format!("执行失败：{}", e)], error: true });
+                            }
+                        }
+                    }
                 });
             }
             Kind::Sse => {
@@ -526,6 +705,7 @@ impl App {
                         headers,
                         body: body_text,
                         msgs: Vec::new(),
+                        script_logs: self.responses.get(&id).map(|r| r.script_logs.clone()).unwrap_or_default(),
                     };
                     let is_active = self.active.as_deref() == Some(id.as_str());
                     self.responses.insert(id, state);
@@ -568,7 +748,51 @@ impl App {
                         self.app.set_send_label("发送".into());
                         self.refresh_response();
                     }
+                }            UiEvent::Status(text) => {
+                self.set_status(&text);
+            }
+            UiEvent::ScriptLog { id, phase, logs, error } => {
+                if logs.is_empty() {
+                    return;
                 }
+                let state = self.responses.entry(id.clone()).or_default();
+                for line in &logs {
+                    state.script_logs.push(StreamMsg {
+                        time: time_hms().into(),
+                        direction: if error { "error".into() } else { "info".into() },
+                        label: if phase == "pre" { "前置脚本".into() } else { "后置脚本".into() },
+                        text: line.clone().into(),
+                    });
+                }
+                if self.active.as_deref() == Some(id.as_str()) {
+                    self.refresh_response();
+                }
+            }
+            UiEvent::EnvChanged { env_name, env, logs, phase } => {
+                if let Some(e) = self.project.envs.iter_mut().find(|e| e.name == env_name) {
+                    let mut applied = 0;
+                    for (k, v) in &env {
+                        let val = match v {
+                            serde_json::Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        };
+                        if let Some(kv) = e.vars.iter_mut().find(|kv| kv.key.trim() == *k) {
+                            if kv.value != val {
+                                kv.value = val;
+                                kv.enabled = true;
+                                applied += 1;
+                            }
+                        } else {
+                            e.vars.push(Kv { enabled: true, key: k.clone(), value: val, desc: String::new() });
+                            applied += 1;
+                        }
+                    }
+                    if applied > 0 {
+                        self.mark_dirty();
+                        self.refresh_env();
+                    }
+                }
+            }
             }
         }
     }
@@ -718,11 +942,14 @@ impl App {
                 self.refresh_env();
             }
             Some(PromptAction::RenameEnv(idx)) => {
+                let old_name = self.project.envs.get(idx).map(|e| e.name.clone()).unwrap_or_default();
                 if let Some(e) = self.project.envs.get_mut(idx) {
-                    e.name = value;
+                    e.name = value.clone();
                 }
+                rename_env_binding(&mut self.project.root, &old_name, &value);
                 self.mark_dirty();
                 self.refresh_env();
+                self.refresh_tree();
             }
             None => {}
         }
@@ -731,6 +958,38 @@ impl App {
 
 fn kv_row(k: &Kv) -> KvRow {
     KvRow { enabled: k.enabled, key: k.key.clone().into(), value: k.value.clone().into(), desc: k.desc.clone().into() }
+}
+
+fn clear_env_binding(nodes: &mut [Node], name: &str) -> i32 {
+    let mut cleared = 0;
+    for n in nodes.iter_mut() {
+        if n.env.as_deref() == Some(name) {
+            n.env = None;
+            cleared += 1;
+        }
+        cleared += clear_env_binding(&mut n.children, name);
+    }
+    cleared
+}
+
+fn rename_env_binding(nodes: &mut [Node], old_name: &str, new_name: &str) {
+    for n in nodes.iter_mut() {
+        if n.env.as_deref() == Some(old_name) {
+            n.env = Some(new_name.to_string());
+        }
+        rename_env_binding(&mut n.children, old_name, new_name);
+    }
+}
+
+fn collect_folder_ids(nodes: &[Node]) -> Vec<Id> {
+    let mut ids = Vec::new();
+    for n in nodes {
+        if n.is_folder() {
+            ids.push(n.id.clone());
+            ids.extend(collect_folder_ids(&n.children));
+        }
+    }
+    ids
 }
 
 fn descendant_ids(n: &Node) -> HashSet<Id> {
@@ -785,6 +1044,8 @@ fn bind(state: &Rc<RefCell<App>>) {
     }
     cb!(on_filter_changed, text: SharedString);
     cb!(on_select_node, id: SharedString);
+    cb!(on_select_node_mod, id: SharedString, ctrl: bool, shift: bool);
+    cb!(on_tree_batch, action: SharedString);
     cb!(on_toggle_folder, id: SharedString);
     cb!(on_menu_new, index: i32);
     cb!(on_menu_import, index: i32);
@@ -828,6 +1089,53 @@ fn bind(state: &Rc<RefCell<App>>) {
     cb!(on_set_auth, field: SharedString, v: SharedString);
     cb!(on_set_auth_in_query, v: bool);
     cb!(on_set_desc, v: SharedString);
+    cb!(on_set_pre_lang, v: SharedString);
+    cb!(on_set_pre_code, v: SharedString);
+    cb!(on_set_post_lang, v: SharedString);
+    cb!(on_set_post_code, v: SharedString);
+    {
+        let s = w.clone();
+        state.borrow().app.on_script_example(move |lang: SharedString, post: bool| {
+            script::example(&lang.to_string(), post).into()
+        });
+    }
+    {
+        let s = w.clone();
+        state.borrow().app.global::<Vars>().on_fill_candidates(move |text: SharedString| {
+            if let Ok(mut st) = s.try_borrow_mut() {
+                st.last_candidates = st.var_candidates(&text.to_string()).into_iter().map(|x| x.to_string()).collect();
+            }
+        });
+    }
+    {
+        let s = w.clone();
+        state.borrow().app.global::<Vars>().on_cand_total(move || -> i32 {
+            if let Ok(st) = s.try_borrow() { st.last_candidates.len() as i32 } else { 0 }
+        });
+    }
+    {
+        let s = w.clone();
+        state.borrow().app.global::<Vars>().on_cand_at(move |i: i32| -> SharedString {
+            if let Ok(st) = s.try_borrow() {
+                st.last_candidates.get(i.max(0) as usize).cloned().unwrap_or_default().into()
+            } else {
+                "".into()
+            }
+        });
+    }
+    {
+        let s = w.clone();
+        state.borrow().app.global::<Vars>().on_complete(move |text: SharedString, name: SharedString| -> SharedString {
+            if let Ok(st) = s.try_borrow() {
+                st.var_complete(&text.to_string(), &name.to_string()).into()
+            } else {
+                text
+            }
+        });
+    }
+    cb!(on_tree_bind_env, id: SharedString, env: SharedString);
+    cb!(on_tree_new_in, id: SharedString, index: i32);
+    cb!(on_toggle_expand_all,);
     cb!(on_send,);
     cb!(on_stop,);
     cb!(on_set_resp_tab, i: i32);
@@ -878,7 +1186,12 @@ impl App {
     }
     fn on_select_node(&mut self, id: SharedString) {
         let id = id.to_string();
-        self.app.set_ctx_actions(ModelRc::from(Rc::new(VecModel::from(self.ctx_actions_for(&id)))));
+        self.multi_sel.clear();
+        self.multi_sel.insert(id.clone());
+        self.multi_anchor = Some(id.clone());
+        self.select_single(id);
+    }
+    fn select_single(&mut self, id: String) {
         match find_node(&self.project.root, &id) {
             Some(n) if n.is_folder() => {
                 if self.expanded.contains(&id) {
@@ -888,9 +1201,62 @@ impl App {
                 }
                 self.active = Some(id.clone());
                 self.refresh_tree();
+                self.refresh_env();
             }
             Some(_) => self.open_tab(&id),
             None => {}
+        }
+    }
+    fn on_select_node_mod(&mut self, id: SharedString, ctrl: bool, shift: bool) {
+        let id = id.to_string();
+        if find_node(&self.project.root, &id).is_none() {
+            return;
+        }
+        if shift {
+            let rows: Vec<Id> = self.tree.iter().map(|n| n.id.to_string()).collect();
+            let anchor = self.multi_anchor.clone().unwrap_or_else(|| id.clone());
+            if let (Some(a), Some(b)) = (rows.iter().position(|r| *r == anchor), rows.iter().position(|r| *r == id)) {
+                let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                self.multi_sel = rows[lo..=hi].iter().cloned().collect();
+                self.refresh_tree();
+                return;
+            }
+        }
+        if ctrl {
+            if !self.multi_sel.insert(id.clone()) {
+                self.multi_sel.remove(&id);
+            }
+            self.multi_anchor = Some(id.clone());
+            if self.multi_sel.len() == 1 {
+                if let Some(only) = self.multi_sel.iter().next().cloned() {
+                    self.active = Some(only.clone());
+                    self.refresh_env();
+                }
+            }
+            self.refresh_tree();
+            return;
+        }
+        self.on_select_node(id.into());
+    }
+    fn on_tree_batch(&mut self, action: SharedString) {
+        let ids: Vec<Id> = self.multi_sel.iter().cloned().collect();
+        if ids.len() < 2 {
+            return;
+        }
+        match action.as_str() {
+            "delete" => {
+                self.pending_delete = None;
+                self.pending_delete_multi = ids.clone();
+                self.app.set_confirm_title("删除确认".into());
+                self.app.set_confirm_text(format!("确定要删除选中的 {} 项吗？此操作不可恢复。", ids.len()).into());
+                self.app.set_show_confirm(true);
+            }
+            "move" => {
+                self.move_sources = ids.clone();
+                self.refresh_folders_multi(&ids);
+                self.app.set_show_move(true);
+            }
+            _ => {}
         }
     }
     fn on_toggle_folder(&mut self, id: SharedString) {
@@ -912,13 +1278,10 @@ impl App {
                     _ => Kind::SocketIo,
                 };
                 let req = Request::new(kind);
-                let name = req.name.clone();
                 let node = Node::leaf(req);
-                if let Some(parent) = self.active.as_ref().and_then(|a| find_node(&self.project.root, a)).filter(|n| n.is_folder()).map(|n| n.id.clone()) {
-                    self.expanded.insert(parent);
-                }
-                let id = self.insert_node(node);
-                let _ = name;
+                let id = node.id.clone();
+                self.project.root.push(node);
+                self.mark_dirty();
                 self.open_tab(&id);
                 self.save_if_dirty();
             }
@@ -929,8 +1292,7 @@ impl App {
                 self.app.set_show_import(true);
             }
             _ => {
-                let parent = self.active.as_ref().and_then(|a| find_node(&self.project.root, a)).filter(|n| n.is_folder()).map(|n| n.id.clone());
-                self.prompt = Some(PromptAction::NewFolder(parent));
+                self.prompt = Some(PromptAction::NewFolder(None));
                 self.app.set_prompt_title("新建目录".into());
                 self.app.set_prompt_text("".into());
                 self.app.set_show_prompt(true);
@@ -951,23 +1313,14 @@ impl App {
         let id = id.to_string();
         let is_folder = find_node(&self.project.root, &id).map(|n| n.is_folder()).unwrap_or(false);
         match (is_folder, index) {
-            (true, 0) => {
-                let req = Request::new(Kind::Http);
-                let node = Node::leaf(req);
-                if let Some(children) = get_children_mut(&mut self.project.root, Some(&id)) {
-                    children.push(node);
-                }
-                self.expanded.insert(id.clone());
-                self.mark_dirty();
-                self.refresh_tree();
+            (true, 0) | (false, 0) => self.start_rename(&id),
+            (true, 1) | (false, 2) => {
+                self.move_source = Some(id.clone());
+                self.move_sources = vec![id.clone()];
+                self.refresh_folders(&id);
+                self.app.set_show_move(true);
             }
-            (false, 0) => self.start_rename(&id),
-            (true, 1) => {
-                self.prompt = Some(PromptAction::NewFolder(Some(id)));
-                self.app.set_prompt_title("新建目录".into());
-                self.app.set_prompt_text("".into());
-                self.app.set_show_prompt(true);
-            }
+            (true, 2) | (false, 3) => self.ask_delete(&id),
             (false, 1) => {
                 if let Some(n) = find_node(&self.project.root, &id).cloned() {
                     let mut copy = n.clone();
@@ -982,12 +1335,6 @@ impl App {
                     self.save_if_dirty();
                 }
             }
-            (true, 2) => self.start_rename(&id),
-            (true, 3) | (false, 2) => {
-                self.refresh_folders(&id);
-                self.app.set_show_move(true);
-            }
-            (true, 4) | (false, 3) => self.ask_delete(&id),
             _ => {}
         }
     }
@@ -1025,9 +1372,34 @@ impl App {
         if let Some(id) = self.pending_delete.take() {
             self.delete_node(&id);
         }
+        let ids = std::mem::take(&mut self.pending_delete_multi);
+        if !ids.is_empty() {
+            let mut removed = 0;
+            for id in &ids {
+                if remove_node(&mut self.project.root, id).is_some() {
+                    removed += 1;
+                    if let Some(h) = self.streams.remove(id) {
+                        h.cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
+            self.tabs.retain(|t| find_node(&self.project.root, t).is_some());
+            if self.active.as_ref().map(|a| find_node(&self.project.root, a).is_none()).unwrap_or(false) {
+                self.active = self.tabs.last().cloned();
+            }
+            self.multi_sel.clear();
+            if let Some(a) = self.active.clone() {
+                self.multi_sel.insert(a);
+            }
+            self.mark_dirty();
+            self.save_if_dirty();
+            self.refresh_all();
+            self.set_status(&format!("已删除 {} 项", removed));
+        }
     }
     fn on_confirm_cancel(&mut self) {
         self.pending_delete = None;
+        self.pending_delete_multi.clear();
         self.app.set_show_confirm(false);
     }
     fn on_delete_current(&mut self) {
@@ -1139,6 +1511,93 @@ impl App {
     }
     fn on_set_auth_in_query(&mut self, v: bool) { self.with_active(|r| r.auth.placement = if v { "query".into() } else { "header".into() }); self.app.set_auth_in_query(v); }
     fn on_set_desc(&mut self, v: SharedString) { self.with_active(|r| r.desc = v.to_string()); }
+    fn on_set_pre_lang(&mut self, v: SharedString) {
+        self.with_active(|r| {
+            let s = r.pre_script.get_or_insert_with(Default::default);
+            s.code = String::new();
+            s.lang = v.to_string();
+        });
+        self.app.set_pre_lang(v);
+        self.app.set_pre_code("".into());
+    }
+    fn on_set_pre_code(&mut self, v: SharedString) {
+        self.with_active(|r| {
+            let s = r.pre_script.get_or_insert_with(Default::default);
+            s.code = v.to_string();
+            if s.lang.is_empty() {
+                s.lang = "js".into();
+            }
+        });
+    }
+    fn on_set_post_lang(&mut self, v: SharedString) {
+        self.with_active(|r| {
+            let s = r.post_script.get_or_insert_with(Default::default);
+            s.code = String::new();
+            s.lang = v.to_string();
+        });
+        self.app.set_post_lang(v);
+        self.app.set_post_code("".into());
+    }
+    fn on_set_post_code(&mut self, v: SharedString) {
+        self.with_active(|r| {
+            let s = r.post_script.get_or_insert_with(Default::default);
+            s.code = v.to_string();
+            if s.lang.is_empty() {
+                s.lang = "js".into();
+            }
+        });
+    }
+    fn on_tree_new_in(&mut self, id: SharedString, index: i32) {
+        let id = id.to_string();
+        if index == 5 {
+            self.prompt = Some(PromptAction::NewFolder(Some(id.clone())));
+            self.app.set_prompt_title("新建目录".into());
+            self.app.set_prompt_text("".into());
+            self.app.set_show_prompt(true);
+            self.expanded.insert(id);
+            return;
+        }
+        let kind = match index {
+            0 => Kind::Http,
+            1 => Kind::Sse,
+            2 => Kind::WebSocket,
+            3 => Kind::SocketIo,
+            _ => return,
+        };
+        let node = Node::leaf(Request::new(kind));
+        let new_id = node.id.clone();
+        if let Some(children) = get_children_mut(&mut self.project.root, Some(&id)) {
+            children.push(node);
+        }
+        self.expanded.insert(id);
+        self.mark_dirty();
+        self.refresh_tree();
+        self.open_tab(&new_id);
+        self.save_if_dirty();
+    }
+    fn on_tree_bind_env(&mut self, id: SharedString, env: SharedString) {
+        let env = env.to_string();
+        let id = id.to_string();
+        if let Some(n) = find_node_mut(&mut self.project.root, &id) {
+            n.env = if env.is_empty() { None } else { Some(env) };
+        }
+        self.mark_dirty();
+        self.refresh_tree();
+    }
+    fn on_toggle_expand_all(&mut self) {
+        let all_folder_ids: Vec<Id> = collect_folder_ids(&self.project.root);
+        let expanded_count = all_folder_ids.iter().filter(|f| self.expanded.contains(*f)).count();
+        if expanded_count == all_folder_ids.len() {
+            self.expanded.clear();
+            self.set_status("已折叠全部目录");
+        } else {
+            for f in &all_folder_ids {
+                self.expanded.insert(f.clone());
+            }
+            self.set_status("已展开全部目录");
+        }
+        self.refresh_tree();
+    }
     fn on_send(&mut self) { self.send(); }
     fn on_stop(&mut self) { self.stop(); }
     fn on_set_resp_tab(&mut self, i: i32) { self.app.set_resp_tab(i); }
@@ -1160,7 +1619,7 @@ impl App {
     }
     fn on_clear_stream(&mut self) {
         if let Some(id) = self.active.clone() {
-            if let Some(r) = self.responses.get_mut(&id) { r.msgs.clear(); }
+            if let Some(r) = self.responses.get_mut(&id) { r.msgs.clear(); r.script_logs.clear(); }
         }
         self.refresh_response();
     }
@@ -1230,18 +1689,39 @@ impl App {
     fn on_do_export(&mut self) { self.do_export(); }
     fn on_move_to(&mut self, target: SharedString) {
         let target = target.to_string();
-        let Some(id) = self.active.clone() else { return };
-        if let Some(node) = remove_node(&mut self.project.root, &id) {
-            let parent_id = if target.is_empty() { None } else { Some(target.clone()) };
-            if let Some(children) = get_children_mut(&mut self.project.root, parent_id.as_deref()) {
-                children.push(node);
-            } else {
-                self.project.root.push(node);
+        let mut ids = std::mem::take(&mut self.move_sources);
+        if ids.is_empty() {
+            if let Some(id) = self.move_source.take().or_else(|| self.active.clone()) {
+                ids.push(id);
             }
-            if !target.is_empty() { self.expanded.insert(target); }
+        }
+        if ids.is_empty() {
+            return;
+        }
+        let parent_id = if target.is_empty() { None } else { Some(target.clone()) };
+        let mut moved = 0;
+        for id in &ids {
+            if let Some(node) = remove_node(&mut self.project.root, id) {
+                if let Some(children) = get_children_mut(&mut self.project.root, parent_id.as_deref()) {
+                    children.push(node);
+                } else {
+                    self.project.root.push(node);
+                }
+                moved += 1;
+            }
+        }
+        if moved > 0 {
+            if !target.is_empty() {
+                self.expanded.insert(target);
+            }
+            self.multi_sel.clear();
+            if let Some(a) = self.active.clone() {
+                self.multi_sel.insert(a);
+            }
             self.mark_dirty();
             self.save_if_dirty();
             self.refresh_tree();
+            self.set_status(&format!("已移动 {} 项", moved));
         }
     }
     fn on_prompt_ok(&mut self, v: SharedString) { self.run_prompt(&v); }
@@ -1256,23 +1736,27 @@ impl App {
             self.app.set_env_status("至少保留一个环境".into());
             return;
         }
-        let idx = self.project.active_env.min(self.project.envs.len() - 1);
+        let idx = self.effective_env_index().min(self.project.envs.len() - 1);
         let name = self.project.envs.remove(idx).name;
-        self.project.active_env = idx.min(self.project.envs.len() - 1);
+        self.project.active_env = self.project.active_env.min(self.project.envs.len() - 1);
+        let cleared = clear_env_binding(&mut self.project.root, &name);
         self.mark_dirty();
-        self.app.set_env_status(format!("已删除环境「{}」", name).into());
+        let extra = if cleared > 0 { format!("，已解除 {} 个目录的环境绑定", cleared) } else { String::new() };
+        self.app.set_env_status(format!("已删除环境「{}」{}", name, extra).into());
         self.refresh_env();
+        self.refresh_tree();
     }
     fn on_env_rename(&mut self, _current: SharedString) {
-        self.prompt = Some(PromptAction::RenameEnv(self.project.active_env));
-        let name = self.project.envs.get(self.project.active_env).map(|e| e.name.clone()).unwrap_or_default();
+        let idx = self.effective_env_index();
+        self.prompt = Some(PromptAction::RenameEnv(idx));
+        let name = self.project.envs.get(idx).map(|e| e.name.clone()).unwrap_or_default();
         self.app.set_prompt_title("重命名环境".into());
         self.app.set_prompt_text(name.into());
         self.app.set_show_prompt(true);
     }
-    fn on_env_var_enabled(&mut self, i: i32, v: bool) { let m = self.env_vars.clone(); if let Some(e) = self.project.envs.get_mut(self.project.active_env) { Self::kv_edit(&m, &mut e.vars, i, |k| k.enabled = v); } self.mark_dirty(); }
-    fn on_env_var_name(&mut self, i: i32, v: SharedString) { let m = self.env_vars.clone(); let v = v.to_string(); if let Some(e) = self.project.envs.get_mut(self.project.active_env) { Self::kv_edit(&m, &mut e.vars, i, |k| k.key = v.clone()); } self.mark_dirty(); }
-    fn on_env_var_value(&mut self, i: i32, v: SharedString) { let m = self.env_vars.clone(); let v = v.to_string(); if let Some(e) = self.project.envs.get_mut(self.project.active_env) { Self::kv_edit(&m, &mut e.vars, i, |k| k.value = v.clone()); } self.mark_dirty(); }
-    fn on_env_var_remove(&mut self, i: i32) { if let Some(e) = self.project.envs.get_mut(self.project.active_env) { if (i as usize) < e.vars.len() { e.vars.remove(i as usize); } } self.mark_dirty(); self.refresh_env(); }
-    fn on_env_var_add(&mut self) { if let Some(e) = self.project.envs.get_mut(self.project.active_env) { e.vars.push(Kv::default()); } self.mark_dirty(); self.refresh_env(); }
+    fn on_env_var_enabled(&mut self, i: i32, v: bool) { let m = self.env_vars.clone(); let idx = self.effective_env_index(); if let Some(e) = self.project.envs.get_mut(idx) { Self::kv_edit(&m, &mut e.vars, i, |k| k.enabled = v); } self.mark_dirty(); }
+    fn on_env_var_name(&mut self, i: i32, v: SharedString) { let m = self.env_vars.clone(); let v = v.to_string(); let idx = self.effective_env_index(); if let Some(e) = self.project.envs.get_mut(idx) { Self::kv_edit(&m, &mut e.vars, i, |k| k.key = v.clone()); } self.mark_dirty(); }
+    fn on_env_var_value(&mut self, i: i32, v: SharedString) { let m = self.env_vars.clone(); let v = v.to_string(); let idx = self.effective_env_index(); if let Some(e) = self.project.envs.get_mut(idx) { Self::kv_edit(&m, &mut e.vars, i, |k| k.value = v.clone()); } self.mark_dirty(); }
+    fn on_env_var_remove(&mut self, i: i32) { let idx = self.effective_env_index(); if let Some(e) = self.project.envs.get_mut(idx) { if (i as usize) < e.vars.len() { e.vars.remove(i as usize); } } self.mark_dirty(); self.refresh_env(); }
+    fn on_env_var_add(&mut self) { let idx = self.effective_env_index(); if let Some(e) = self.project.envs.get_mut(idx) { e.vars.push(Kv::default()); } self.mark_dirty(); self.refresh_env(); }
 }

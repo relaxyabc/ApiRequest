@@ -4,6 +4,7 @@ use reqwest::blocking::{Client, Response};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use std::time::Instant;
 
+#[derive(Clone)]
 pub struct HttpResult {
     pub status: u16,
     pub time_ms: u128,

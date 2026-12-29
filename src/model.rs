@@ -265,6 +265,32 @@ pub struct Request {
     pub auth: Auth,
     #[serde(default)]
     pub desc: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_script: Option<Script>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_script: Option<Script>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
+pub struct Script {
+    /// "js" or "python"
+    #[serde(default = "default_script_lang")]
+    pub lang: String,
+    #[serde(default)]
+    pub code: String,
+}
+
+fn default_script_lang() -> String {
+    "js".into()
+}
+
+impl Script {
+    pub fn is_empty(&self) -> bool {
+        self.code.trim().is_empty()
+    }
+    pub fn is_python(&self) -> bool {
+        self.lang == "python"
+    }
 }
 
 fn default_kind() -> Kind {
@@ -287,6 +313,8 @@ impl Request {
             body: Body::default(),
             auth: Auth::default(),
             desc: String::new(),
+            pre_script: None,
+            post_script: None,
         }
     }
 }
@@ -301,6 +329,9 @@ pub struct Node {
     pub children: Vec<Node>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<Request>,
+    /// Folder-only: name of the environment bound to this directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<String>,
 }
 
 impl Node {
@@ -308,11 +339,11 @@ impl Node {
         self.request.is_none()
     }
     pub fn folder(name: &str) -> Node {
-        Node { id: new_id(), name: name.into(), children: Vec::new(), request: None }
+        Node { id: new_id(), name: name.into(), children: Vec::new(), request: None, env: None }
     }
     pub fn leaf(req: Request) -> Node {
         let name = req.name.clone();
-        Node { id: req.id.clone(), name, children: Vec::new(), request: Some(req) }
+        Node { id: req.id.clone(), name, children: Vec::new(), request: Some(req), env: None }
     }
 }
 
@@ -441,6 +472,7 @@ pub struct FlatNode {
     pub open: bool,
     pub kind: Option<Kind>,
     pub method: String,
+    pub env: Option<String>,
 }
 
 pub fn flatten(nodes: &[Node], expanded: &dyn Fn(&str) -> bool, filter: &str, depth: usize, out: &mut Vec<FlatNode>) -> bool {
@@ -464,6 +496,7 @@ pub fn flatten(nodes: &[Node], expanded: &dyn Fn(&str) -> bool, filter: &str, de
                         open: true,
                         kind: None,
                         method: String::new(),
+                        env: n.env.clone(),
                     });
                     out.extend(all);
                     any = true;
@@ -476,6 +509,7 @@ pub fn flatten(nodes: &[Node], expanded: &dyn Fn(&str) -> bool, filter: &str, de
                         open: expanded(&n.id),
                         kind: None,
                         method: String::new(),
+                        env: n.env.clone(),
                     });
                     if expanded(&n.id) {
                         out.extend(children);
@@ -495,6 +529,7 @@ pub fn flatten(nodes: &[Node], expanded: &dyn Fn(&str) -> bool, filter: &str, de
                     open: false,
                     kind: Some(r.kind),
                     method: r.method.clone(),
+                    env: None,
                 });
                 any = true;
             }
@@ -514,6 +549,7 @@ fn flatten_all(nodes: &[Node], depth: usize, out: &mut Vec<FlatNode>) {
                 open: false,
                 kind: Some(r.kind),
                 method: r.method.clone(),
+                env: None,
             });
         } else {
             out.push(FlatNode {
@@ -524,6 +560,7 @@ fn flatten_all(nodes: &[Node], depth: usize, out: &mut Vec<FlatNode>) {
                 open: true,
                 kind: None,
                 method: String::new(),
+                env: n.env.clone(),
             });
             flatten_all(&n.children, depth + 1, out);
         }

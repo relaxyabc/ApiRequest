@@ -16,6 +16,13 @@ export struct FormRow {
 }
 
 
+export global Vars {
+    callback fill-candidates(string);
+    pure callback cand-total() -> int;
+    pure callback cand-at(int) -> string;
+    pure callback complete(string, string) -> string;
+}
+
 export global Icons {
     out property <image> plus: @image-url("icons/plus.svg");
     out property <image> chevron-down: @image-url("icons/chevron-down.svg");
@@ -78,8 +85,10 @@ export component TextButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <image> icon;
     in property <length> icon-size: 13px;
+    in property <length> btn-height: 30px;
+    out property <length> pref-width: layout.preferred-width;
     callback clicked;
-    height: 30px;
+    height: root.btn-height;
     min-width: layout.preferred-width;
     max-width: layout.preferred-width;
     border-radius: Theme.radius;
@@ -121,6 +130,7 @@ export component Tag inherits Rectangle {
     border-radius: 4px;
     background: root.tint;
     tag-text := Text {
+        width: parent.width;
         text: root.text;
         font-size: 10px;
         font-weight: 600;
@@ -131,12 +141,13 @@ export component Tag inherits Rectangle {
 }
 
 export component Field inherits Rectangle {
-    in property <string> text;
+    in-out property <string> text;
     in property <string> placeholder;
     in property <bool> enabled: true;
     in property <bool> mono: false;
     in property <bool> read-only: false;
     in property <length> text-size: 13px;
+    in property <image> prefix-icon;
     callback edited(string);
     callback accepted(string);
     height: 30px;
@@ -145,22 +156,119 @@ export component Field inherits Rectangle {
     border-color: input.has-focus ? Theme.accent : Theme.border;
     background: !root.enabled ? Theme.panel-alt : Theme.input-bg;
     clip: true;
+    property <int> comp-sel: 0;
+    property <bool> comp-open: false;
+    property <int> comp-total: 0;
+    property <int> comp-ver: 0;
+    function refresh-completions() {
+        Vars.fill-candidates(input.text);
+        comp-sel = 0;
+        comp-total = Vars.cand-total();
+        comp-ver = comp-ver + 1;
+        if (comp-total > 0) {
+            comp-open = true;
+            comp-popup.show();
+            input.focus();
+        } else {
+            if (comp-open) {
+                comp-popup.close();
+            }
+            comp-open = false;
+        }
+    }
+    function insert-completion() {
+        if (comp-open && comp-sel < comp-total) {
+            input.text = Vars.complete(input.text, Vars.cand-at(comp-sel));
+            comp-open = false;
+            comp-popup.close();
+            root.edited(input.text);
+        }
+    }
+    if (root.prefix-icon.width > 0): Icon {
+        x: 9px;
+        y: (parent.height - 14px) / 2;
+        icon: root.prefix-icon;
+        size: 14px;
+        tint: Theme.text-muted;
+    }
     input := TextInput {
-        x: 8px;
-        width: parent.width - 16px;
+        x: root.prefix-icon.width > 0 ? 28px : 8px;
+        width: root.prefix-icon.width > 0 ? parent.width - 36px : parent.width - 16px;
         vertical-alignment: center;
         font-size: root.text-size;
         font-family: root.mono ? Theme.mono : Theme.font;
         color: root.enabled ? Theme.text : Theme.text-muted;
         single-line: true;
-        text: root.text;
+        text <=> root.text;
         enabled: root.enabled;
         read-only: root.read-only;
-        edited => { root.edited(self.text); }
-        accepted => { root.accepted(self.text); }
+        edited => { root.edited(self.text); root.refresh-completions(); }
+        accepted => {
+            if (root.comp-open) {
+                root.insert-completion();
+            } else {
+                root.accepted(self.text);
+                comp-popup.close();
+            }
+        }
+        key-pressed(ev) => {
+            if (root.comp-open && root.comp-total > 0) {
+                if (ev.text == Key.DownArrow) {
+                    root.comp-sel = min(root.comp-sel + 1, root.comp-total - 1);
+                    return accept;
+                }
+                if (ev.text == Key.UpArrow) {
+                    root.comp-sel = max(root.comp-sel - 1, 0);
+                    return accept;
+                }
+                if (ev.text == Key.Return) {
+                    root.insert-completion();
+                    return accept;
+                }
+                if (ev.text == Key.Escape) {
+                    root.comp-open = false;
+                    comp-popup.close();
+                    return accept;
+                }
+            }
+            return reject;
+        }
+    }
+    comp-popup := PopupWindow {
+        x: 8px;
+        y: parent.height + 2px;
+        width: 240px;
+        height: min(root.comp-total, 8) * 26px + 8px;
+        Rectangle {
+            background: Theme.panel;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: 6px;
+            drop-shadow-blur: 10px;
+            drop-shadow-offset-y: 2px;
+            drop-shadow-color: #22000000;
+            VerticalLayout {
+                padding: 4px;
+                spacing: 1px;
+                for i in 8: Rectangle {
+                    height: i < root.comp-total ? 26px : 0px;
+                    visible: i < root.comp-total;
+                    border-radius: 4px;
+                    background: i == root.comp-sel ? Theme.accent-soft : it-ta.has-hover ? Theme.hover : transparent;
+                    Text { x: 8px; text: root.comp-ver >= 0 ? Vars.cand-at(i) : ""; font-size: 12px; font-family: Theme.mono; color: i == root.comp-sel ? Theme.accent : Theme.text; vertical-alignment: center; }
+                    it-ta := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => {
+                            root.comp-sel = i;
+                            root.insert-completion();
+                        }
+                    }
+                }
+            }
+        }
     }
     if (input.text == "" && !input.has-focus): Text {
-        x: 9px;
+        x: root.prefix-icon.width > 0 ? 29px : 9px;
         vertical-alignment: center;
         font-size: root.text-size;
         color: Theme.text-faint;
@@ -169,7 +277,7 @@ export component Field inherits Rectangle {
 }
 
 export component TextArea inherits Rectangle {
-    in property <string> text;
+    in-out property <string> text;
     in property <string> placeholder;
     in property <bool> read-only: false;
     in property <bool> mono: true;
@@ -183,27 +291,73 @@ export component TextArea inherits Rectangle {
     if (root.text == ""): Text {
         x: 10px;
         y: 8px;
+        width: parent.width - 20px;
+        height: parent.height - 16px;
         font-size: root.text-size;
         color: Theme.text-faint;
         text: root.placeholder;
+        wrap: TextWrap.word-wrap;
+        overflow: elide;
     }
     ScrollView {
         x: 1px;
         width: parent.width - 2px;
         height: parent.height - 2px;
         horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+        property <int> comp-total: 0;
+        property <int> comp-ver: 0;
         ta := TextInput {
             x: 8px;
             y: 6px;
             width: parent.width - 8px;
-            text: root.text;
+            text <=> root.text;
             read-only: root.read-only;
             single-line: false;
             wrap: TextWrap.word-wrap;
             font-family: root.mono ? Theme.mono : Theme.font;
             font-size: root.text-size;
             color: Theme.text;
-            edited => { root.edited(self.text); }
+            edited => {
+                root.edited(self.text);
+                Vars.fill-candidates(self.text);
+                comp-total = Vars.cand-total();
+                comp-ver = comp-ver + 1;
+                if (comp-total > 0) { comp-popup.show(); ta.focus(); } else { comp-popup.close(); }
+            }
+        }
+        comp-popup := PopupWindow {
+            x: 8px;
+            y: ta.y + ta.height + 2px;
+            width: 260px;
+            height: min(comp-total, 8) * 26px + 8px;
+            Rectangle {
+                background: Theme.panel;
+                border-width: 1px;
+                border-color: Theme.border;
+                border-radius: 6px;
+                drop-shadow-blur: 10px;
+                drop-shadow-offset-y: 2px;
+                drop-shadow-color: #22000000;
+                VerticalLayout {
+                    padding: 4px;
+                    spacing: 1px;
+                    for i in 8: Rectangle {
+                        height: i < comp-total ? 26px : 0px;
+                        visible: i < comp-total;
+                        border-radius: 4px;
+                        background: it-ta.has-hover ? Theme.hover : transparent;
+                        Text { x: 8px; text: comp-ver >= 0 ? Vars.cand-at(i) : ""; font-size: 12px; font-family: Theme.mono; color: Theme.text; vertical-alignment: center; }
+                        it-ta := TouchArea {
+                            mouse-cursor: MouseCursor.pointer;
+                            clicked => {
+                                ta.text = Vars.complete(ta.text, Vars.cand-at(i));
+                                comp-popup.close();
+                                root.edited(ta.text);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

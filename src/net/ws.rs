@@ -168,4 +168,72 @@ mod tests {
         assert!(first.starts_with("error:"), "got {first}");
         assert_eq!(second, "closed");
     }
+
+    #[test]
+    fn echo_roundtrip_against_local_server() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (tcp, _) = listener.accept().unwrap();
+            let hdr_x_test = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+            let h2 = hdr_x_test.clone();
+            let mut srv = tungstenite::accept_hdr(tcp, move |req: &tungstenite::handshake::server::Request, resp: tungstenite::handshake::server::Response| {
+                *h2.lock().unwrap() = req.headers().get("x-test").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                Ok(resp)
+            }).unwrap();
+            srv.send(tungstenite::Message::text(format!("welcome:{}", hdr_x_test.lock().unwrap()))).unwrap();
+            loop {
+                match srv.read().unwrap() {
+                    tungstenite::Message::Text(t) => {
+                        srv.send(tungstenite::Message::text(format!("echo: {t}"))).unwrap();
+                        if t == "bye" {
+                            let _ = srv.close(None);
+                            break;
+                        }
+                    }
+                    tungstenite::Message::Close(_) => break,
+                    tungstenite::Message::Ping(p) => { let _ = srv.send(tungstenite::Message::Pong(p)); }
+                    _ => {}
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let _ = srv.read();
+        });
+        let prep = PreparedRequest { method: "GET".into(), url: format!("ws://{addr}/chat"), headers: vec![("X-Test".into(), "1".into())], body: crate::net::BodyPayload::None };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let outbox: Outbox = Arc::new(Mutex::new(Vec::new()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let c2 = cancel.clone();
+        let ob2 = outbox.clone();
+        std::thread::spawn(move || {
+            run(prep, c2, ob2, move |ev| {
+                let tag = match &ev {
+                    WsEvent::Connected(status, headers) => format!("connected:{status}:{}", headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("x-test")).map(|(_, v)| v.as_str()).unwrap_or("")),
+                    WsEvent::In(t) => format!("in:{t}"),
+                    WsEvent::Out(t) => format!("out:{t}"),
+                    WsEvent::Error(e) => format!("error:{e}"),
+                    WsEvent::Closed => "closed".into(),
+                };
+                let _ = tx.send(tag);
+                if let WsEvent::Connected(..) = ev {
+                    outbox.lock().unwrap().push("hello".into());
+                    outbox.lock().unwrap().push("bye".into());
+                }
+            });
+        });
+        let mut got = Vec::new();
+        while got.last().map(|s| s != "closed").unwrap_or(true) {
+            let ev = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("event");
+            got.push(ev);
+        }
+        assert_eq!(got[0], "connected:101:", "got {got:?}");
+        assert_eq!(got[1], "out:hello", "got {got:?}");
+        assert_eq!(got[2], "out:bye", "got {got:?}");
+        assert!(got[3..].contains(&"in:welcome:1".to_string()), "got {got:?}");
+        assert!(got[3..].contains(&"in:echo: hello".to_string()), "got {got:?}");
+        assert!(got[3..].contains(&"in:echo: bye".to_string()), "got {got:?}");
+        assert!(got[3..].contains(&"closed".to_string()), "got {got:?}");
+        cancel.store(true, Ordering::Relaxed);
+    }
 }
