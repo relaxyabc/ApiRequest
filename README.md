@@ -150,8 +150,3 @@ Linux / macOS：
 - `assets/` — 应用图标源文件
 - `docs/` — README 截图与跨平台构建文档（`BUILDING.md`）
 
-## 许可证
-
-GPL-3.0（见 `Cargo.toml`）。
-
-仓库地址：<https://github.com/relaxyabc/ApiRequest>
