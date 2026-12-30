@@ -31,10 +31,56 @@ fn main() {
     };
     let app = MainWindow::new().unwrap();
     let state = app::App::new(app.as_weak(), store, project);
+    center_window(&app);
     #[cfg(debug_assertions)]
     run_script(app.as_weak());
     app.run().unwrap();
     state.borrow_mut().save_if_dirty();
+}
+
+/// Place the main window in the center of the primary monitor's work area.
+fn center_window(app: &MainWindow) {
+    const PREFERRED_WIDTH: f32 = 1280.0;
+    const PREFERRED_HEIGHT: f32 = 760.0;
+    let win = app.window();
+    win.set_size(slint::LogicalSize::new(PREFERRED_WIDTH, PREFERRED_HEIGHT));
+    #[cfg(windows)]
+    unsafe {
+        #[repr(C)]
+        struct Rect {
+            left: i32,
+            top: i32,
+            right: i32,
+            bottom: i32,
+        }
+        extern "system" {
+            fn SystemParametersInfoW(action: u32, param: u32, pv: *mut Rect, winini: u32) -> i32;
+            fn GetDpiForSystem() -> u32;
+            fn AdjustWindowRectExForDpi(rect: *mut Rect, style: u32, menu: i32, ex_style: u32, dpi: u32) -> i32;
+        }
+        let dpi = GetDpiForSystem();
+        let dpi = if dpi == 0 { 96 } else { dpi };
+        let scale = dpi as f32 / 96.0;
+        let mut frame = Rect {
+            left: 0,
+            top: 0,
+            right: (PREFERRED_WIDTH * scale).round() as i32,
+            bottom: (PREFERRED_HEIGHT * scale).round() as i32,
+        };
+        const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
+        if AdjustWindowRectExForDpi(&mut frame, WS_OVERLAPPEDWINDOW, 0, 0, dpi) == 0 {
+            return;
+        }
+        let outer_w = frame.right - frame.left;
+        let outer_h = frame.bottom - frame.top;
+        let mut work = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+        const SPI_GETWORKAREA: u32 = 0x0030;
+        if SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work, 0) != 0 {
+            let x = work.left + (work.right - work.left - outer_w) / 2;
+            let y = work.top + (work.bottom - work.top - outer_h) / 2;
+            win.set_position(slint::PhysicalPosition::new(x, y));
+        }
+    }
 }
 
 /// Debug-only helper: dispatch synthetic input events, e.g. API_REQUEST_SCRIPT="rc 60 166;lc 30 120;key abc".
